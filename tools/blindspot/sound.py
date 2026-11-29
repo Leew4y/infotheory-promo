@@ -6,12 +6,12 @@
 
 Structure (tools/blindspot/timeline.py, 100 BPM, C major), the same for every candidate:
   bars 0-2   intro, light; a soft high "ding" under each instruction line
-  bars 3-5   the test: a quiet held chord and a soft tick every half bar with the "+" blink; nothing else
-  bar 6      「他不见了吧？」: three rising notes that stop on the second degree (a question)
-  bars 7-8   a bubble "bloop" as the sign pops up; the dominant, light
-  bars 9-15  the explanation: the theme back, C G Am F C G F
-  bar 14.5   brush strokes while the wall is painted over him; bar 15 the stamp
-  bar 16     F to C, three harp notes (VSCO 2 CE, CC0), faded to zero at the end (42.0 s)
+  bars 3-6   the walk: a quiet held chord, soft footsteps, a tick every half bar with the "+" blink
+  bar 7      「走到半路，他是不是没了？」: three rising notes that stop on the second degree (a question)
+  bars 8-9   a bubble "bloop" as the sign pops up; the dominant, light
+  bars 10-16 the explanation: the theme back, C G Am F C G F
+  bar 15.5   brush strokes while the wall is painted over him; bar 16 the stamp
+  bar 17     F to C, three harp notes (VSCO 2 CE, CC0), faded to zero at the end (44.4 s)
 Candidates differ only in the lead instrument: pluck (Karplus-Strong plucked strings), box (a music box), piano (felt
 piano with a string bed). No sample library beyond the five harp notes in films/grow1/audio/samples.
 """
@@ -28,7 +28,7 @@ REPO = os.path.abspath(os.path.join(HERE, '..', '..'))
 sys.path.insert(0, os.path.join(REPO, 'audio'))
 sys.path.insert(0, HERE)
 import synth as S  # noqa: E402
-from timeline import BPM, BAR, BEAT, DUR, T_HOP, T_INS, T_HOLD, T_GONE, T_SIGN, T_SIGN2, T_EYE, T_TOP, T_FILL, T_STAMP, T_END, BLINK  # noqa: E402
+from timeline import BPM, BAR, BEAT, DUR, T_HOP, T_INS, T_HOLD, T_TURN, T_GONE, T_SIGN, T_SIGN2, T_EYE, T_TOP, T_FILL, T_STAMP, T_END, BLINK  # noqa: E402
 
 OUT = os.path.join(REPO, 'out', 'blindspot')
 HARP = os.path.join(REPO, 'films', 'grow1', 'audio', 'samples', 'Strings', 'Harp')
@@ -117,6 +117,13 @@ def fx_bloop(t):
     S.put(s, t, 'sfx', .06, .1, wet=.2)
 
 
+def fx_step(t, k):
+    """A soft footstep: a short low thump with a little scuff, alternating left and right."""
+    tt = S.tv(.08)
+    s = np.sin(S.TAU * 95 * tt) * np.exp(-tt / .018) + S.bp(S.noise(len(tt)), 800, 3000) * np.exp(-tt / .01) * .3
+    S.put(s, t, 'sfx', .03, .15 if k % 2 else -.05, wet=.1)
+
+
 def fx_brush(t0, t1):
     n = int((t1 - t0) * S.SR)
     tt = np.arange(n) / S.SR
@@ -132,13 +139,20 @@ def build(kind):
     bell(T_HOP + 0.15, 84, .03, .3, .4, bus='sfx'); bell(T_HOP + 0.22, 91, .02, .25, .4, bus='sfx')
     for t in T_INS[:3]:
         bell(t, 96, .02, .5, .3, bus='sfx')
-    # the still test: one held chord, a tick with every blink of the "+"
-    S.strings(T_HOLD, [60, 64, 67], T_GONE - T_HOLD - .4, .012, att=1.0, rel=1.0, cut=1200)
-    S.felt(T_HOLD, 48, .03, 4.0)
+    # the walk: one held chord a bar, soft footsteps on every half beat, a tick with every blink of the "+"
+    for i, c in enumerate(('C', 'C', 'G', 'G')):
+        S.strings(T_HOLD + i * BAR, [m for m in CH[c][:3]], BAR - .2, .012, att=.6, rel=.8, cut=1200)
+        S.felt(T_HOLD + i * BAR, ROOT[c] + 12, .028, 2.4)
     t = T_HOLD
     while t < T_GONE - 1e-6:
         S.fx_tick(t, .9)
         t += BLINK
+    t, k = T_HOLD, 0
+    while t < T_GONE - 1e-6:
+        fx_step(t, k)
+        t += BEAT / 2
+        k += 1
+    bell(T_TURN, 88, .015, .4, .3, bus='sfx')
     # the question: G4 C5 D5, the last one held
     for i, m in enumerate((67, 72, 74)):
         lead(kind, T_GONE + i * BEAT / 2, m, 1.2, .2)

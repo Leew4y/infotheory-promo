@@ -1,12 +1,13 @@
-"""《他从你眼前消失了》(blindspot): a 42-second vertical film in the grow1 pixel style, rendered frame by frame.
+"""《他从你眼前消失了》(blindspot): a 44-second vertical film in the grow1 pixel style, rendered frame by frame.
 
     ~/envs/research/bin/python tools/blindspot/film.py --shots t1,t2,...   -> PNG frames in out/blindspot/shots/
     ~/envs/research/bin/python tools/blindspot/film.py [--out file.mp4]     -> every frame piped to ffmpeg
 
 Storyboard and geometry: films/blindspot/docs/storyboard.md; facts: films/blindspot/docs/facts.md; beats:
-tools/blindspot/timeline.py; the review this version answers: films/blindspot/docs/review_v1.md.
-The first 14.4 seconds are a blind-spot test: the viewer closes the left eye and fixes the right eye on the "+"; at
-the right distance the figure falls in the right eye's blind spot. From T_HOLD to T_GONE only the "+" changes.
+tools/blindspot/timeline.py; the review answered in v2: films/blindspot/docs/review_v1.md.
+The test (v3): the viewer holds the phone still at about 15 cm, closes the left eye and keeps the right eye on the
+"+"; 核算员 walks right and back along the floor, and vanishes each time he passes the right eye's blind spot. From
+T_HOLD to T_GONE nothing changes outside his walking band and the "+".
 Display lines (32 px and over) drop a trailing ，。：；、 (AGENTS.md, display punctuation).
 frame(t) is a pure function of t.
 """
@@ -22,8 +23,8 @@ sys.path.insert(0, os.path.join(HERE, '..', 'grow1', 'pixel'))
 sys.path.insert(0, HERE)
 from px import PAL, Canvas, chibi  # noqa: E402
 from scenes import REPO, font  # noqa: E402
-from timeline import (DUR, T_HOP, T_INS, T_FOCUS, T_HOLD, T_GONE, T_SIGN, T_SIGN2, T_EYE, T_EYE2, T_TOP,  # noqa: E402
-                      T_BOTH, T_FILL, T_STAMP, T_END, BLINK, KEYFRAMES)
+from timeline import (DUR, T_HOP, T_INS, T_FOCUS, T_HOLD, T_TURN, T_GONE, T_SIGN, T_SIGN2, T_EYE, T_EYE2,  # noqa: E402
+                      T_TOP, T_BOTH, T_FILL, T_STAMP, T_END, BLINK, KEYFRAMES)
 
 W, H, FPS = 1080, 1920, 30
 NFR = int(round(DUR * FPS))
@@ -35,11 +36,12 @@ BLUE = PAL['b']
 WOOD, WOOD_D = PAL['T'], PAL['t']
 
 # ---------------------------------------------------------------- the test geometry (storyboard.md)
-CROSS = (150, 900)            # fixation "+"
-FIG_CX, FIG_FEET = 830, 1010  # the figure's centre x and the floor line it stands on (its centre 50 px below the +)
+CROSS = (110, 900)            # fixation "+"
+WALK_X0, WALK_X1 = 330, 900   # his walk (centre x): 220-790 px right of the "+"
+FIG_CX, FIG_FEET = 830, 1010  # the close-up's position, and the floor line he stands on (his centre 50 px below the +)
 FIG_S = 4                     # page px per art px for the test figure (about 70 x 120 px: inside every measured blind spot)
 FLOOR_Y = FIG_FEET
-NO_SEAM = (640, 1010)         # no plank seams in the two rows under him (they would cross the blind spot)
+NO_SEAM = (440, 1010)         # no plank seams in the two rows under his walk's far part (they would cross the blind spot)
 
 
 def ease(x):
@@ -52,9 +54,15 @@ def disp(s):
     return s.rstrip('，。：；、')
 
 
-def accountant_spr():
-    """核算员, front view, deadpan, the red stamp in his right hand."""
-    return chibi('bob', 'H', 'V', 'H', glasses=True, face='deadpan', prop='stamp')
+def accountant_spr(phase=0):
+    """核算员, front view, deadpan, the red stamp in his right hand; phase odd: the two-frame walk's other frame."""
+    spr = chibi('bob', 'H', 'V', 'H', glasses=True, face='deadpan', prop='stamp')
+    if phase % 2 == 0:
+        return spr
+    s2 = spr.copy()
+    h = s2.h
+    s2.g[h - 6:h - 1, :s2.w // 2] = spr.g[h - 7:h - 2, :s2.w // 2]
+    return s2
 
 
 def paste_sprite(im, spr, cx, feet, s, alpha=1.0):
@@ -106,18 +114,31 @@ def hop(t):
     return 0
 
 
+def walk_x(t):
+    """His centre x: at WALK_X0, right to WALK_X1 from T_HOLD to T_TURN, back from T_TURN to T_GONE (whole art px)."""
+    if T_HOLD <= t < T_TURN:
+        x = WALK_X0 + (WALK_X1 - WALK_X0) * (t - T_HOLD) / (T_TURN - T_HOLD)
+    elif T_TURN <= t < T_GONE:
+        x = WALK_X1 - (WALK_X1 - WALK_X0) * (t - T_TURN) / (T_GONE - T_TURN)
+    else:
+        x = WALK_X0
+    return FIG_S * round(x / FIG_S)
+
+
 def test_page(t):
     im = Image.new('RGBA', (W, H), WALL + (255,))
     d = room(im)
     lit = T_HOLD <= t < T_GONE and (t - T_HOLD) % BLINK < 0.15
     cross(d, lit)
+    x = walk_x(t)
+    phase = int(t * 4) if T_HOLD <= t < T_GONE else 0
     sign = t >= T_SIGN
     if sign:   # the stick behind him, the board popping up above his head
         k = min(1.0, (t - T_SIGN) / 0.18)
         g = 0.85 + 0.15 * k + 0.08 * math.sin(math.pi * k)      # a small overshoot
-        cx, cy = FIG_CX - 40, FIG_FEET - 120 - 110
-        d.rectangle([FIG_CX - 3, cy, FIG_CX + 3, FIG_FEET - 50], fill=WOOD_D)
-    paste_sprite(im, accountant_spr(), FIG_CX, FIG_FEET - hop(t), FIG_S)
+        cx, cy = x, FIG_FEET - 120 - 110
+        d.rectangle([x - 3, cy, x + 3, FIG_FEET - 50], fill=WOOD_D)
+    paste_sprite(im, accountant_spr(phase), x, FIG_FEET - hop(t), FIG_S)
     if sign:
         hw, hh = int(140 * g), int(48 * g)
         d.rectangle([cx - hw, cy - hh, cx + hw, cy + hh], fill=INK)
@@ -128,12 +149,12 @@ def test_page(t):
     elif t < T_GONE:
         headline(d, ['盯住 +，别看他。'])
     elif t < T_SIGN2:
-        headline(d, ['他不见了吧？'])
+        headline(d, ['走到半路，他是不是没了？'], size=64)
     else:
-        headline(d, ['他一帧都没动——', '是你的眼睛把他弄丢了。'], size=62)
+        headline(d, ['他一直都在——', '是你的眼睛把他弄丢了。'], size=62)
     if t < T_GONE:
-        ins = [('① 闭上左眼', 54, 900), ('② 右眼盯住 +', 54, 900), ('③ 手机慢慢拿近，直到他消失', 54, 900),
-               ('（点一下暂停，可以慢慢试）', 44, 700)]
+        ins = [('① 手机离眼睛 15 厘米，别动', 54, 900), ('② 闭上左眼', 54, 900), ('③ 右眼一直盯住 +', 54, 900),
+               ('（他会走过去，再走回来）', 44, 700)]
         y = 500
         for (s, size, wt), t0 in zip(ins, T_INS):
             if t >= t0:
@@ -320,7 +341,7 @@ def end_page(t):
     im = Image.new('RGBA', (W, H), WALL + (255,))
     d = room(im)
     cross(d)
-    paste_sprite(im, accountant_spr(), FIG_CX, FIG_FEET, FIG_S)
+    paste_sprite(im, accountant_spr(), WALK_X0, FIG_FEET, FIG_S)
     headline(d, ['发给朋友，', '让 TA 也把我弄丢一次'], size=68)
     return im
 

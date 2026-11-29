@@ -4,8 +4,8 @@
 
 1. Text placement: every say() call over the whole film (frame(t) re-run with say() wrapped) has its box inside
    x 24-930, y 150-1560 (clear of Douyin's right buttons and bottom caption), and no text under 32 px.
-2. The test hold: from T_HOLD to T_GONE every frame of frame(t) is identical except the "+" (pixel-exact), and in
-   the encoded film the 300 x 300 px round the figure differs by at most a few levels (compression).
+2. The test: from T_HOLD to T_GONE every frame of frame(t) is identical except the "+" and his walking band
+   (pixel-exact).
 3. The file: 1080x1920, 30 fps, duration DUR, audio and video the same length.
 """
 import json
@@ -56,6 +56,7 @@ print(f'text: {len(seen)} distinct placements checked')
 cx, cy = film.CROSS
 mask = np.ones((film.H, film.W), bool)
 mask[cy - 44:cy + 45, cx - 44:cx + 45] = False
+mask[film.FIG_FEET - 140:film.FIG_FEET + 1, film.WALK_X0 - 60:film.WALK_X1 + 61] = False   # his walking band
 ref = None
 n = 0
 for i in range(int(np.ceil(T_HOLD * film.FPS)), int(np.floor(T_GONE * film.FPS))):
@@ -64,10 +65,10 @@ for i in range(int(np.ceil(T_HOLD * film.FPS)), int(np.floor(T_GONE * film.FPS))
         ref = a
     elif not np.array_equal(a[mask], ref[mask]):
         ys, xs = np.nonzero(np.any(a != ref, axis=2) & mask)
-        errors.append(f'the frame changes outside the "+" at {i / film.FPS:.3f}s during the test (x {xs.min()}-{xs.max()}, y {ys.min()}-{ys.max()})')
+        errors.append(f'the frame changes outside the "+" and the walk at {i / film.FPS:.3f}s during the test (x {xs.min()}-{xs.max()}, y {ys.min()}-{ys.max()})')
         break
     n += 1
-print(f'hold: {n} frames compared (all but the "+")')
+print(f'hold: {n} frames compared (all but the "+" and his walking band)')
 reg = (film.FIG_CX - 150, film.FIG_FEET - 60 - 150, film.FIG_CX + 150, film.FIG_FEET - 60 + 150)
 
 # ---- 3. the file
@@ -85,15 +86,6 @@ if path:
         dv, da = float(v['duration']), float(a['duration'])
         if abs(dv - DUR) > 0.05 or abs(da - dv) > 0.05:
             errors.append(f'durations: video {dv:.3f}s, audio {da:.3f}s, film {DUR}s')
-    # the hold in the encoded file: largest difference from the first held frame
-    x0, y0, x1, y1 = reg
-    raw = subprocess.run(['ffmpeg', '-v', 'error', '-ss', f'{T_HOLD + 0.05:.3f}', '-t', f'{T_GONE - T_HOLD - 0.1:.3f}', '-i', path,
-                          '-vf', f'crop={x1 - x0}:{y1 - y0}:{x0}:{y0},format=gray', '-f', 'rawvideo', '-'], capture_output=True).stdout
-    fr = np.frombuffer(raw, np.uint8).reshape(-1, y1 - y0, x1 - x0).astype(int)
-    dmax = int(np.abs(fr - fr[0]).max())
-    print(f'encoded hold: {len(fr)} frames, largest pixel difference {dmax} levels')
-    if dmax > 6:
-        errors.append(f'the encoded film changes round the figure during the test by {dmax} levels')
 
 if errors:
     print('\n'.join('FAIL ' + e for e in errors))
