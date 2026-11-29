@@ -6,12 +6,12 @@
 
 Structure (tools/blindspot/timeline.py, 100 BPM, C major), the same for every candidate:
   bars 0-2   intro, light; a soft high "ding" under each instruction line
-  bars 3-6   the test: a quiet held chord and a soft tick every half bar with the "+" blink; nothing else
-  bar 7      「他不见了吧？」: three rising notes that stop on the second degree (a question)
-  bar 8      a bubble "bloop" as the sign goes up; the dominant, light
-  bars 9-14  the explanation: the theme back, C G Am F C G
-  bar 13.5   brush strokes while the wall is painted over him; bar 14 the stamp
-  bar 15     F to C, three harp notes (VSCO 2 CE, CC0), faded to zero at the end
+  bars 3-5   the test: a quiet held chord and a soft tick every half bar with the "+" blink; nothing else
+  bar 6      「他不见了吧？」: three rising notes that stop on the second degree (a question)
+  bars 7-8   a bubble "bloop" as the sign pops up; the dominant, light
+  bars 9-15  the explanation: the theme back, C G Am F C G F
+  bar 14.5   brush strokes while the wall is painted over him; bar 15 the stamp
+  bar 16     F to C, three harp notes (VSCO 2 CE, CC0), faded to zero at the end (42.0 s)
 Candidates differ only in the lead instrument: pluck (Karplus-Strong plucked strings), box (a music box), piano (felt
 piano with a string bed). No sample library beyond the five harp notes in films/grow1/audio/samples.
 """
@@ -28,14 +28,14 @@ REPO = os.path.abspath(os.path.join(HERE, '..', '..'))
 sys.path.insert(0, os.path.join(REPO, 'audio'))
 sys.path.insert(0, HERE)
 import synth as S  # noqa: E402
-from timeline import BPM, BAR, BEAT, DUR, T_INS, T_HOLD, T_GONE, T_SIGN, T_EYE, T_TOP, T_BOTH, T_FILL, T_STAMP, T_END, BLINK  # noqa: E402
+from timeline import BPM, BAR, BEAT, DUR, T_HOP, T_INS, T_HOLD, T_GONE, T_SIGN, T_SIGN2, T_EYE, T_TOP, T_FILL, T_STAMP, T_END, BLINK  # noqa: E402
 
 OUT = os.path.join(REPO, 'out', 'blindspot')
 HARP = os.path.join(REPO, 'films', 'grow1', 'audio', 'samples', 'Strings', 'Harp')
 CH = {'C': [60, 64, 67, 72], 'G': [55, 59, 62, 67], 'Am': [57, 60, 64, 69], 'F': [53, 57, 60, 65], 'Dm': [50, 53, 57, 62]}
 ROOT = {'C': 36, 'G': 43, 'Am': 45, 'F': 41, 'Dm': 38}
 INTRO = ['C', 'Am', 'F']                       # bars 0-2
-THEME = ['C', 'G', 'Am', 'F', 'C', 'G']        # bars 9-14
+THEME = ['C', 'G', 'Am', 'F', 'C', 'G', 'F']   # bars 9-15
 PATTERN = [0, 1, 2, 1, 3, 2, 1, 2]             # chord-tone index per eighth note
 
 
@@ -126,12 +126,13 @@ def fx_brush(t0, t1):
 
 def build(kind):
     S.init({'bpm': BPM, 'duration': DUR, 'scenes': [{'name': 'all', 'start': 0.0}]})
-    # intro, bars 0-2
+    # intro, bars 0-2; a little "boing" on his hop; a soft high "ding" under each instruction line
     for i, c in enumerate(INTRO):
         bar_music(kind, i * BAR, c, density=.5 if i == 0 else 1.0)
+    bell(T_HOP + 0.15, 84, .03, .3, .4, bus='sfx'); bell(T_HOP + 0.22, 91, .02, .25, .4, bus='sfx')
     for t in T_INS[:3]:
         bell(t, 96, .02, .5, .3, bus='sfx')
-    # the test: one held chord, a tick with every blink
+    # the still test: one held chord, a tick with every blink of the "+"
     S.strings(T_HOLD, [60, 64, 67], T_GONE - T_HOLD - .4, .012, att=1.0, rel=1.0, cut=1200)
     S.felt(T_HOLD, 48, .03, 4.0)
     t = T_HOLD
@@ -142,9 +143,11 @@ def build(kind):
     for i, m in enumerate((67, 72, 74)):
         lead(kind, T_GONE + i * BEAT / 2, m, 1.2, .2)
     S.strings(T_GONE + BEAT, [62, 67, 71], BAR - BEAT, .010, att=.3, rel=1.0)
-    # the sign
+    # the sign (two bars on the dominant), a soft chime when the explanation line comes in
     fx_bloop(T_SIGN)
     bar_music(kind, T_SIGN, 'G', density=.5, pad=False)
+    bar_music(kind, T_SIGN + BAR, 'G', density=.5, pad=True)
+    bell(T_SIGN2, 91, .02, .6, -.2, bus='sfx')
     # the explanation
     for i, c in enumerate(THEME):
         bar_music(kind, T_EYE + i * BAR, c, density=1.0 if i < 5 else .5)
@@ -153,6 +156,7 @@ def build(kind):
     S.fx_stamp(T_STAMP)
     # the end: F to C and three harp notes
     S.felt(T_END, 41 + 12, .05, 2.5); S.felt(T_END, 48 + 12, .04, 2.5)
+    S.felt(T_END + BAR, 48 + 12, .04, 2.5); S.felt(T_END + BAR, 52 + 12, .035, 2.5)
     for i, ns in enumerate((('C5', 0), ('A4', -2), ('D4', -2))):
         harp(T_END + i * BEAT / 2, ns, .22, .1 - i * .1)
     os.makedirs(OUT, exist_ok=True)

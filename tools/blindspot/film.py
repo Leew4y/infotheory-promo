@@ -1,11 +1,13 @@
-"""《他从你眼前消失了》(blindspot): a 34-second vertical film in the grow1 pixel style, rendered frame by frame.
+"""《他从你眼前消失了》(blindspot): a 42-second vertical film in the grow1 pixel style, rendered frame by frame.
 
     ~/envs/research/bin/python tools/blindspot/film.py --shots t1,t2,...   -> PNG frames in out/blindspot/shots/
     ~/envs/research/bin/python tools/blindspot/film.py [--out file.mp4]     -> every frame piped to ffmpeg
 
-Storyboard and geometry: films/blindspot/docs/storyboard.md; facts: films/blindspot/docs/facts.md.
-The first 20 seconds are a blind-spot test: the viewer closes the left eye and fixes the right eye on the "+"; at
-the right distance the figure falls in the right eye's blind spot. During the test nothing near the figure changes.
+Storyboard and geometry: films/blindspot/docs/storyboard.md; facts: films/blindspot/docs/facts.md; beats:
+tools/blindspot/timeline.py; the review this version answers: films/blindspot/docs/review_v1.md.
+The first 14.4 seconds are a blind-spot test: the viewer closes the left eye and fixes the right eye on the "+"; at
+the right distance the figure falls in the right eye's blind spot. From T_HOLD to T_GONE only the "+" changes.
+Display lines (32 px and over) drop a trailing ，。：；、 (AGENTS.md, display punctuation).
 frame(t) is a pure function of t.
 """
 import math
@@ -18,24 +20,26 @@ from PIL import Image, ImageDraw
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, '..', 'grow1', 'pixel'))
 sys.path.insert(0, HERE)
-from px import PAL, Canvas, chibi, trim  # noqa: E402
+from px import PAL, Canvas, chibi  # noqa: E402
 from scenes import REPO, font  # noqa: E402
+from timeline import (DUR, T_HOP, T_INS, T_FOCUS, T_HOLD, T_GONE, T_SIGN, T_SIGN2, T_EYE, T_EYE2, T_TOP,  # noqa: E402
+                      T_BOTH, T_FILL, T_STAMP, T_END, BLINK, KEYFRAMES)
 
 W, H, FPS = 1080, 1920, 30
-from timeline import (DUR, T_INS, T_HOLD, T_GONE, T_SIGN, T_EYE, T_EYE2, T_TOP, T_BOTH, T_FILL, T_STAMP,  # noqa: E402
-                      T_END, BLINK)
 NFR = int(round(DUR * FPS))
 OUT = os.path.join(REPO, 'out', 'blindspot')
 
-INK, RED, WALL, WALL_D, GREY = PAL['K'], PAL['R'], PAL['C'], PAL['c'], (120, 112, 100)
+INK, RED, DRED, WALL, WALL_D = PAL['K'], PAL['R'], PAL['r'], PAL['C'], PAL['c']
+GREY = (96, 89, 80)            # labels: 5.5:1 on the wall
+BLUE = PAL['b']
 WOOD, WOOD_D = PAL['T'], PAL['t']
 
 # ---------------------------------------------------------------- the test geometry (storyboard.md)
 CROSS = (150, 900)            # fixation "+"
-FIG_CX, FIG_FEET = 830, 1046  # the figure's centre x and the floor line it stands on
-FIG_S = 5                     # page px per art px for the test figure (smaller than the 6x scenes: a safer fit)
+FIG_CX, FIG_FEET = 830, 1010  # the figure's centre x and the floor line it stands on (its centre 50 px below the +)
+FIG_S = 4                     # page px per art px for the test figure (about 70 x 120 px: inside every measured blind spot)
 FLOOR_Y = FIG_FEET
-
+NO_SEAM = (640, 1010)         # no plank seams in the two rows under him (they would cross the blind spot)
 
 
 def ease(x):
@@ -43,17 +47,21 @@ def ease(x):
     return x * x * (3 - 2 * x)
 
 
-def accountant_spr(sign=False):
-    """核算员, front view, deadpan; the red stamp in the right hand, or the right arm raised holding a sign's stick."""
-    if not sign:
-        return chibi('bob', 'H', 'V', 'H', glasses=True, face='deadpan', prop='stamp')
-    c = chibi('bob', 'H', 'V', 'H', glasses=True, face='deadpan', prop=None)
-    return c
+def disp(s):
+    """A display line without its trailing ，。：；、 (a line break is the pause); ？！ and dashes stay."""
+    return s.rstrip('，。：；、')
 
 
-def paste_sprite(im, spr, cx, feet, s):
+def accountant_spr():
+    """核算员, front view, deadpan, the red stamp in his right hand."""
+    return chibi('bob', 'H', 'V', 'H', glasses=True, face='deadpan', prop='stamp')
+
+
+def paste_sprite(im, spr, cx, feet, s, alpha=1.0):
     """Paste an outlined sprite (Canvas) scaled s, centred at cx, its bottom row on y = feet."""
     img = spr.image(scale=s)
+    if alpha < 1:
+        img.putalpha(img.getchannel('A').point(lambda a: int(a * alpha)))
     im.alpha_composite(img, (int(cx - img.width / 2), int(feet - img.height)))
     return (int(cx - img.width / 2), int(feet - img.height), img.width, img.height)
 
@@ -63,77 +71,85 @@ def room(im):
     d.rectangle([0, 0, W, FLOOR_Y - 1], fill=WALL)
     d.rectangle([0, FLOOR_Y, W, FLOOR_Y + 23], fill=WALL_D)          # skirting
     d.rectangle([0, FLOOR_Y + 24, W, H], fill=WOOD)
-    for y in range(FLOOR_Y + 24 + 66, H, 66):                          # planks (6-px grid)
+    for y in range(FLOOR_Y + 24 + 66, H, 66):                          # planks
         d.rectangle([0, y, W, y + 5], fill=WOOD_D)
     for i, y in enumerate(range(FLOOR_Y + 24, H, 66)):
         for x in range(((i * 186) % 372) - 372, W, 372):
+            if i < 2 and NO_SEAM[0] <= x <= NO_SEAM[1]:
+                continue
             d.rectangle([x, y, x + 5, y + 65], fill=WOOD_D)
     return d
 
 
-def cross(d, lit=False):
-    x, y = CROSS
+def cross(d, lit=False, xy=CROSS, arm=36, th=7):
+    x, y = xy
     col = RED if lit else INK
-    d.rectangle([x - 36, y - 7, x + 36, y + 7], fill=col)
-    d.rectangle([x - 7, y - 36, x + 7, y + 36], fill=col)
+    d.rectangle([x - arm, y - th, x + arm, y + th], fill=col)
+    d.rectangle([x - th, y - arm, x + th, y + arm], fill=col)
 
 
 def say(d, xy, s, size, fill=INK, weight=900, anchor='la'):
     d.text(xy, s, font=font(size, weight), fill=fill, anchor=anchor)
 
 
-def headline(d, lines, alpha=1.0, y=260, size=68):
-    """Big centred lines at the top (far from the figure)."""
-    col = tuple(int(WALL[i] + (INK[i] - WALL[i]) * alpha) for i in range(3))
+def headline(d, lines, y=260, size=68, fills=None):
+    """Big centred display lines at the top (far from the figure)."""
     for i, s in enumerate(lines):
-        say(d, (W // 2, y + i * (size + 22)), s, size, fill=col, anchor='ma')
+        say(d, (W // 2, y + i * (size + 22)), disp(s), size, fill=(fills[i] if fills else INK), anchor='ma')
+
+
+def hop(t):
+    """Page px the figure is lifted at time t: one hop of 0.3 s at T_HOP, in whole art px."""
+    x = (t - T_HOP) / 0.3
+    if 0 <= x <= 1:
+        return FIG_S * round(6 * math.sin(math.pi * x))
+    return 0
 
 
 def test_page(t):
     im = Image.new('RGBA', (W, H), WALL + (255,))
     d = room(im)
-    # the "+" blinks red briefly once a second during the hold (helps keep the eye on it)
     lit = T_HOLD <= t < T_GONE and (t - T_HOLD) % BLINK < 0.15
     cross(d, lit)
     sign = t >= T_SIGN
-    paste_sprite(im, accountant_spr(sign), FIG_CX, FIG_FEET, FIG_S)
-    if sign:   # the sign rises on its stick from the raised hand
-        k = ease((t - T_SIGN) / 0.35)
-        top = int(FIG_FEET - 150 - 40 - 120 * k)
-        d.rectangle([FIG_CX + 34, top + 70, FIG_CX + 40, FIG_FEET - 70], fill=WOOD_D)          # stick
-        d.rectangle([FIG_CX - 150, top - 10, FIG_CX + 130, top + 80], fill=INK)
-        d.rectangle([FIG_CX - 144, top - 4, FIG_CX + 124, top + 74], fill=PAL['W'])
-        say(d, (FIG_CX - 10, top + 35), '我一直在这儿', 40, anchor='mm')
-    # words
-    if t < T_INS[0]:
-        headline(d, ['他马上会从你眼前消失。'], alpha=ease(t / 0.25) if t > 0 else 1.0)
-    elif t < T_HOLD:
+    if sign:   # the stick behind him, the board popping up above his head
+        k = min(1.0, (t - T_SIGN) / 0.18)
+        g = 0.85 + 0.15 * k + 0.08 * math.sin(math.pi * k)      # a small overshoot
+        cx, cy = FIG_CX - 40, FIG_FEET - 120 - 110
+        d.rectangle([FIG_CX - 3, cy, FIG_CX + 3, FIG_FEET - 50], fill=WOOD_D)
+    paste_sprite(im, accountant_spr(), FIG_CX, FIG_FEET - hop(t), FIG_S)
+    if sign:
+        hw, hh = int(140 * g), int(48 * g)
+        d.rectangle([cx - hw, cy - hh, cx + hw, cy + hh], fill=INK)
+        d.rectangle([cx - hw + 6, cy - hh + 6, cx + hw - 6, cy + hh - 6], fill=PAL['W'])
+        say(d, (cx, cy), '我一直在这儿', int(42 * g), anchor='mm')
+    if t < T_FOCUS:
         headline(d, ['他马上会从你眼前消失。'])
     elif t < T_GONE:
         headline(d, ['盯住 +，别看他。'])
-    elif t < T_SIGN:
+    elif t < T_SIGN2:
         headline(d, ['他不见了吧？'])
     else:
-        headline(d, ['画面一帧都没动——', '是你的眼睛把他弄丢了。'], size=62)
+        headline(d, ['他一帧都没动——', '是你的眼睛把他弄丢了。'], size=62)
     if t < T_GONE:
-        ins = [('① 闭上左眼', 54, INK), ('② 右眼盯住 +', 54, INK), ('③ 手机慢慢拿近', 54, INK),
-               ('（点一下暂停，可以慢慢试）', 36, GREY)]
-        y = 520
-        for (s, size, col), t0 in zip(ins, T_INS):
-            if t >= t0 or t >= T_HOLD:
-                say(d, (110, y), s, size, fill=col, weight=900 if size > 40 else 600)
-            y += size + 26
+        ins = [('① 闭上左眼', 54, 900), ('② 右眼盯住 +', 54, 900), ('③ 手机慢慢拿近，直到他消失', 54, 900),
+               ('（点一下暂停，可以慢慢试）', 44, 700)]
+        y = 500
+        for (s, size, wt), t0 in zip(ins, T_INS):
+            if t >= t0:
+                say(d, (110, y), s, size, weight=wt)
+            y += size + 28
     return im
 
 
 def eye_page(t):
     """The right eye cut horizontally, seen from above (front at the top, the nose to the left). The "+" straight
-    ahead images on the back of the eye (seen); 核算员, 15 degrees to the right, images on the nose side of the back,
-    where the optic nerve leaves (not seen). Rays cross at the lens."""
+    ahead images on the back of the eye (seen); 核算员, 15 degrees to the right as seen from the lens, images on the
+    nose side of the back, where the optic nerve leaves (not seen). Rays cross at the lens."""
     S = 6
     im = Image.new('RGBA', (W, H), WALL + (255,))
     c = Canvas(180, 320)
-    cx, cy, r = 90, 206, 48                    # art px; page centre (540, 1236)
+    cx, cy, r = 90, 180, 48                    # art px; page centre (540, 1080)
     for y in range(c.h):
         for x in range(c.w):
             dd = math.hypot(x - cx, y - cy)
@@ -148,7 +164,9 @@ def eye_page(t):
         for x in range(cx - 20, cx + 21):
             if ((y - lens_y) / 7) ** 2 + ((x - cx) / 20) ** 2 <= 1:
                 c.px(x, y, 'l')
-    ang = math.radians(90 + 15)                # optic nerve: the back wall, 15 degrees to the nose side (left)
+    # the optic nerve leaves the back wall 26 degrees from straight back (from the eye's centre), toward the nose:
+    # seen from the lens that is about 15 degrees off the line to the fovea
+    ang = math.radians(90 + 26)
     ex, ey = cx + (r - 3) * math.cos(ang), cy + (r - 3) * math.sin(ang)
     for k in range(0, 34):
         y = int(ey + k)
@@ -160,14 +178,12 @@ def eye_page(t):
     node = P(cx, lens_y)
     fovea = P(cx, cy + r - 4)
     hole = P(ex, ey)
-    # the "+" straight ahead, 核算员 up and to the right (the ray to him continues the ray to the optic nerve)
-    plus = (node[0], 460)
+    plus = (node[0], 440)
     dx, dy = node[0] - hole[0], node[1] - hole[1]
-    f = (490 - node[1]) / dy
-    man = (node[0] + dx * f, 490)
-    d.rectangle([plus[0] - 30, plus[1] - 7, plus[0] + 30, plus[1] + 7], fill=INK)
-    d.rectangle([plus[0] - 7, plus[1] - 30, plus[0] + 7, plus[1] + 30], fill=INK)
-    spr = chibi('bob', 'H', 'V', 'H', glasses=True, face='deadpan', prop='stamp').image(scale=4)
+    f = (480 - node[1]) / dy
+    man = (node[0] + dx * f, 480)
+    cross(d, xy=plus, arm=30)
+    spr = accountant_spr().image(scale=4)
     im.alpha_composite(spr, (int(man[0] - spr.width / 2), int(man[1] - spr.height + 20)))
     k = ease((t - T_EYE) / 1.4)
     for (p0, p1), ff, col in (((plus, node), min(1, k * 2), PAL['Y']), ((node, fovea), max(0, k * 2 - 1), PAL['Y']),
@@ -176,15 +192,16 @@ def eye_page(t):
             d.line([p0, (p0[0] + (p1[0] - p0[0]) * ff, p0[1] + (p1[1] - p0[1]) * ff)], fill=col, width=10)
     if k >= 1:
         d.ellipse([fovea[0] - 16, fovea[1] - 16, fovea[0] + 16, fovea[1] + 16], fill=PAL['Y'], outline=INK, width=4)
-        say(d, (fovea[0] + 36, fovea[1] + 14), '看得见 +', 40, fill=INK, anchor='la')
+        say(d, (fovea[0] + 36, fovea[1] + 10), '看得见 +', 44, fill=INK, anchor='la')
         rr = 30
         d.ellipse([hole[0] - rr, hole[1] - rr, hole[0] + rr, hole[1] + rr], outline=RED, width=9)
-    say(d, (P(cx + r, 0)[0] + 24, node[1] - 20), '晶状体', 36, fill=GREY, weight=700, anchor='la')
-    say(d, (hole[0] - 110, hole[1] + 110), '视神经', 36, fill=GREY, weight=700, anchor='ra')
-    say(d, (P(cx - r, 0)[0] - 20, P(0, cy)[1]), '鼻子这边', 32, fill=GREY, weight=600, anchor='ra')
     if t >= T_EYE2:
-        say(d, (W // 2, 190), '视神经从这里出去，', 60, fill=INK, anchor='ma')
-        say(d, (W // 2, 270), '这里没有感光细胞。', 60, fill=RED, anchor='ma')
+        say(d, (hole[0] - 50, hole[1] - 40), '看不见他', 44, fill=DRED, anchor='rb')
+    say(d, (P(cx - r, 0)[0] - 20, node[1] - 24), '晶状体', 40, fill=GREY, weight=700, anchor='ra')
+    say(d, (hole[0] - 90, hole[1] + 40), '视神经', 40, fill=GREY, weight=700, anchor='ra')
+    say(d, (P(cx - r, 0)[0] - 20, P(0, cy)[1]), '鼻子这边', 40, fill=GREY, weight=700, anchor='ra')
+    if t >= T_EYE2:
+        headline(d, ['视神经从这里出去，', '这里没有感光细胞。'], y=180, size=60, fills=[INK, RED])
     else:
         headline(d, ['从上往下，看你的右眼：'], y=200, size=60)
     return im
@@ -196,11 +213,7 @@ def head_top():
     for y in range(c.h):
         for x in range(c.w):
             if ((x - 23.5) / 20) ** 2 + ((y - 30) / 24) ** 2 <= 1:
-                c.px(x, y, 'H')
-    for y in range(c.h):
-        for x in range(c.w):
-            if ((x - 23.5) / 20) ** 2 + ((y - 30) / 24) ** 2 <= 1 and y < 18:
-                c.px(x, y, 'S')                    # the face side (front) shows skin
+                c.px(x, y, 'S' if y < 18 else 'H')     # the face side (front) shows skin
     c.rect(1, 26, 3, 34, 'S'); c.rect(44, 26, 46, 34, 'S')   # ears
     c.rect(22, 3, 25, 7, 'S'); c.rect(23, 1, 24, 2, 'S')     # nose
     c.rect(14, 22, 33, 24, 'h')                                # a parting highlight
@@ -208,86 +221,107 @@ def head_top():
 
 
 def top_page(t, both=False):
-    """Seen from above: a head, the right eye's line of sight to the "+", and the blind spot 15 degrees outside it."""
+    """Seen from above: a head, the right eye's line of sight to the "+", and 核算员 in the blind spot 15 degrees
+    outside it (unseen); with both eyes open the left eye's field covers him (seen)."""
     S = 6
     im = Image.new('RGBA', (W, H), WALL + (255,))
     hd = head_top().image(scale=S)
-    hx, hy = 480, 1300
+    hx, hy = 480, 1260
     im.alpha_composite(hd, (hx - hd.width // 2, hy))
     d = ImageDraw.Draw(im)
     eyes = {'L': (hx - 10 * S, hy + 13 * S), 'R': (hx + 10 * S, hy + 13 * S)}
     for k, (x, y) in eyes.items():
-        d.rectangle([x - 15, y - 9, x + 15, y + 9], fill=PAL['W'], outline=INK, width=4)
-        d.rectangle([x - 6, y - 6, x + 6, y + 6], fill=INK)
-    L = 720
+        if k == 'L' and not both:     # closed: a line
+            d.rectangle([x - 28, y - 4, x + 28, y + 4], fill=INK)
+            continue
+        d.rectangle([x - 28, y - 17, x + 28, y + 17], fill=PAL['W'], outline=INK, width=5)
+        d.rectangle([x - 11, y - 11, x + 11, y + 11], fill=INK)
+    L = 700
     rx, ry = eyes['R']
     gx, gy = rx, ry - L
     ang = math.radians(15)
     bx, by = rx + L * math.sin(ang), ry - L * math.cos(ang)
+    lx, ly = eyes['L']
     if both:
-        lx, ly = eyes['L']
         a0, a1 = math.radians(-55), math.radians(42)
         pts = [(lx, ly)] + [(lx + 900 * math.sin(a0 + (a1 - a0) * i / 24), ly - 900 * math.cos(a0 + (a1 - a0) * i / 24)) for i in range(25)]
         ov = Image.new('RGBA', (W, H), (0, 0, 0, 0))
         ImageDraw.Draw(ov).polygon(pts, fill=PAL['M'] + (80,))
         im.alpha_composite(ov)
         d = ImageDraw.Draw(im)
-        say(d, (lx - 250, ly - 430), '左眼的视野', 40, fill=PAL['b'], weight=800, anchor='ma')
+        say(d, (lx - 240, ly - 420), '左眼的视野', 44, fill=BLUE, weight=800, anchor='ma')
+        d.line([(lx, ly), (bx, by + 40)], fill=BLUE, width=8)
     d.line([(rx, ry), (gx, gy)], fill=INK, width=8)
-    d.rectangle([gx - 30, gy - 7, gx + 30, gy + 7], fill=INK); d.rectangle([gx - 7, gy - 30, gx + 7, gy + 30], fill=INK)
-    say(d, (gx - 50, gy - 20), '你盯着的 +', 36, fill=GREY, weight=700, anchor='ra')
+    cross(d, xy=(gx, gy), arm=30)
+    say(d, (gx - 50, gy - 22), '你盯着的 +', 40, fill=GREY, weight=700, anchor='ra')
     k = 1.0 if both else ease((t - T_TOP) / 0.8)
     for i in range(20):
         f0, f1 = i / 20, (i + 0.55) / 20
         if f0 < k:
             d.line([(rx + (bx - rx) * f0, ry + (by - ry) * f0), (rx + (bx - rx) * min(f1, k), ry + (by - ry) * min(f1, k))], fill=RED, width=8)
     if k >= 1:
-        d.rectangle([bx - 30, by - 30, bx + 30, by + 30], fill=RED, outline=INK, width=5)
-        say(d, (bx + 50, by - 20), '盲点', 46, fill=RED, anchor='la')
+        if both:
+            paste_sprite(im, accountant_spr(), bx, by + 60, 4)
+            d = ImageDraw.Draw(im)
+            say(d, (bx, by - 90), '左眼看得见他', 44, fill=BLUE, weight=900, anchor='mb')
+        else:
+            paste_sprite(im, accountant_spr(), bx, by + 60, 4, alpha=0.22)
+            d = ImageDraw.Draw(im)
+            x0, y0, x1, y1 = bx - 50, by - 70, bx + 50, by + 70   # a dashed red frame round where he is
+            for a in range(0, 100, 20):
+                d.line([(x0 + a, y0), (x0 + a + 10, y0)], fill=RED, width=5); d.line([(x0 + a, y1), (x0 + a + 10, y1)], fill=RED, width=5)
+            for a in range(0, 140, 20):
+                d.line([(x0, y0 + a), (x0, y0 + a + 10)], fill=RED, width=5); d.line([(x1, y0 + a), (x1, y0 + a + 10)], fill=RED, width=5)
+            say(d, (bx, by - 90), '盲点：看不见他', 44, fill=DRED, anchor='mb')
         ar = 300
         d.arc([rx - ar, ry - ar, rx + ar, ry + ar], start=-90, end=-75, fill=RED, width=8)
-        say(d, (rx + 110, ry - ar - 64), '15°', 48, fill=RED, anchor='la')
-    say(d, (eyes['R'][0] + 70, eyes['R'][1] + 10), '右眼', 36, fill=GREY, weight=700, anchor='la')
-    say(d, (eyes['L'][0] - 70, eyes['L'][1] + 10), '左眼（闭着）' if not both else '左眼', 36, fill=GREY, weight=700, anchor='ra')
+        say(d, (rx + 110, ry - ar - 64), '15°', 52, fill=DRED, anchor='la')
+    say(d, (hx + 170, eyes['R'][1]), '右眼', 40, fill=GREY, weight=700, anchor='lm')
+    say(d, (hx - 170, eyes['L'][1]), '左眼' if both else '左眼（闭着）', 40, fill=GREY, weight=700, anchor='rm')
     if both:
         headline(d, ['平时两只眼都睁着，', '另一只眼替它看。'], size=64)
     else:
-        headline(d, ['这叫盲点：在你盯着的', '地方外侧，大约 15 度。'], size=62)
+        headline(d, ['这叫盲点：', '在你盯着的地方外侧约 15 度'], size=54)
     return im
 
 
 def fill_page(t):
-    im = test_page(min(t, T_SIGN - 0.01))
-    d = ImageDraw.Draw(im)
-    # cover the old headline and instruction area with wall
-    d.rectangle([0, 200, W, 820], fill=WALL)
-    cross(d)
+    """Close-up (2x) on 核算员 against the wall: a pixel brush paints the wall down over him; then the stamp."""
+    base = Image.new('RGBA', (W, H), WALL + (255,))
+    room(base)
+    paste_sprite(base, accountant_spr(), FIG_CX, FIG_FEET, FIG_S)
+    d = ImageDraw.Draw(base)
     k = ease((t - T_FILL) / (T_STAMP - T_FILL - 0.15))
-    x0, x1 = FIG_CX - 60, FIG_CX + 60
-    top = FIG_FEET - 170
+    x0, x1 = FIG_CX - 44, FIG_CX + 44
+    top = FIG_FEET - 132
     y = int(top + (FIG_FEET - top) * k)
-    d.rectangle([x0, top, x1, y], fill=WALL)                      # the brush paints the wall down over him
+    if k > 0:
+        d.rectangle([x0, top, x1, y], fill=WALL)
     if 0 < k < 1:
         bx = int(x0 + (x1 - x0) * (0.5 + 0.5 * math.sin(t * 25)))
         d.rectangle([bx - 18, y - 6, bx + 18, y + 10], fill=PAL['Y'], outline=INK, width=4)   # the brush head
         d.rectangle([bx - 5, y - 70, bx + 5, y - 6], fill=WOOD, outline=INK, width=3)
+    # the close-up: a 540 x 960 window round him, scaled 2x (nearest: the pixels stay square)
+    wx, wy = FIG_CX - 330, FIG_FEET - 620
+    im = base.crop((wx, wy, wx + 540, wy + 960)).resize((W, H), Image.NEAREST)
+    d = ImageDraw.Draw(im)
     if t >= T_STAMP:
         s = min(1.0, (t - T_STAMP) / 0.12)
-        sx, sy = FIG_CX, top + 70
-        w2 = int(120 * (2 - s))
-        d.rectangle([sx - w2, sy - w2 // 2, sx + w2, sy + w2 // 2], outline=RED, width=8)
-        say(d, (sx, sy), '已补图', int(46 * (2 - s)), fill=RED, anchor='mm')
-    headline(d, ['闭上一只眼，大脑就拿旁边的墙，', '把洞补上。'], size=58)
+        g = 1.3 - 0.3 * s
+        sx, sy = (FIG_CX - wx) * 2, (top + 66 - wy) * 2
+        w2, h2 = int(190 * g), int(80 * g)
+        d.rectangle([sx - w2, sy - h2, sx + w2, sy + h2], outline=RED, width=12)
+        say(d, (sx, sy), '已补图', int(96 * g), fill=RED, anchor='mm')
+    headline(d, ['闭上一只眼，', '大脑就拿旁边的墙把洞补上'], size=62)
     return im
 
 
 def end_page(t):
-    im = test_page(0.5)
-    d = ImageDraw.Draw(im)
-    d.rectangle([0, 200, W, 820], fill=WALL)
+    im = Image.new('RGBA', (W, H), WALL + (255,))
+    d = room(im)
     cross(d)
-    headline(d, ['发给朋友，', '看他能不能找到我。'], size=68)
-    say(d, (W // 2, 560), '1668 年，法国人马略特第一个发现了盲点', 36, fill=GREY, weight=600, anchor='ma')
+    paste_sprite(im, accountant_spr(), FIG_CX, FIG_FEET, FIG_S)
+    headline(d, ['发给朋友，', '让 TA 也把我弄丢一次'], size=68)
     return im
 
 
@@ -319,8 +353,11 @@ def main():
             print(p)
         return
     out = sys.argv[sys.argv.index('--out') + 1] if '--out' in sys.argv else os.path.join(OUT, 'blindspot_silent.mp4')
+    # keyframes only on the beats (none inside the still test), no scene-cut keyframes
+    kf = ','.join(f'{x:.3f}' for x in KEYFRAMES)
     ff = subprocess.Popen(['ffmpeg', '-v', 'error', '-y', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s', f'{W}x{H}', '-r', str(FPS),
-                           '-i', '-', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-crf', '16', '-preset', 'medium', out],
+                           '-i', '-', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-crf', '16', '-preset', 'medium',
+                           '-x264-params', 'keyint=900:min-keyint=1:scenecut=0', '-force_key_frames', kf, out],
                           stdin=subprocess.PIPE)
     for i in range(NFR):
         ff.stdin.write(frame(i / FPS).tobytes())
