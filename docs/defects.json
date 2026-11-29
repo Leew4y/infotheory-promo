@@ -125,6 +125,13 @@
    "source": { "file": ".claude/skills/make-film/SKILL.md", "note": "the section on knowledge shorts: nobody has heard it" },
    "status": "assisted",
    "guard": { "file": "scripts/hear.ts", "marker": "hear.md" }
+  },
+  {
+   "id": "D17",
+   "symptom": "just verify called a correct export a different picture where a scene has a saturated colour (a flat #00ff00 block scored 33, #d03030 13, against a limit of 12)",
+   "cause": "The decoded frames kept the file's BT.709 matrix and were compared plane by plane with the canvas JPEG's BT.601; verify.ts decodeFrames now converts them back, but no test case has a saturated block yet",
+   "source": { "note": "review of PR #15 on 2026-11-29: reproduced with the export's encode and verify's decode on flat frames (ffmpeg 9.0.2)" },
+   "status": "open"
   }
  ]
 }

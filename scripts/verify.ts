@@ -15,7 +15,9 @@
  *                    current build (dist/<id>/, a stale dist makes this fail: rebuild first). The score is the largest
  *                    difference of any 16x16 block in any of Y, U, V (mean per pixel, 0-255): a changed word on a plain
  *                    page moves one block a lot and a whole-frame average hardly at all. Measured (infotheory, 1080p): 6 as exported at
- *                    crf 18, 8 capped at 20 Mbit/s (--for x), 15 re-encoded at crf 30, which fails: pass such a copy
+ *                    crf 18, 8 capped at 20 Mbit/s (--for x), 15 re-encoded at crf 30, which fails (these before the
+ *                    decoded frames were converted back to BT.601; with it infotheory at crf 18 measures 7, its palettes
+ *                    being muted, while a flat saturated block of a correct export went from up to 33 to at most 1): pass such a copy
  *                    through verify before compressing it, not after; one character changed for another at 28-40 px
  *                    60-100, but near twins (己 and 已, 10) and small low-contrast digits (8) stay under PICTURE_LIMIT.
  *                    One frame per scene is a sample: a change away from the middle of a scene is not seen. Not measured
@@ -52,7 +54,7 @@ import { masterPath, masterStale } from './lib/master';
 
 /** Largest allowed 16x16 block difference (see the header). */
 const PICTURE_LIMIT = 12;
-/** Worst allowed 2 s window of the encoded audio against its source, dB; windows below SILENCE_DB are not judged. */
+/** Worst allowed 2 s window of the encoded audio against its source, dB; a window below SILENCE_DB in the source is judged by EXTRA_DB instead. */
 const SNR_LIMIT = 12, SILENCE_DB = -50, WINDOW_S = 2;
 /** In a window silent in the source, a difference below this is the codec's noise, not sound (dB). */
 const EXTRA_DB = -40;
@@ -113,11 +115,16 @@ async function probe(): Promise<Stream[] | null> {
   return JSON.parse(new TextDecoder().decode(r.out)).streams ?? [];
 }
 
-/** Decode the whole video once and keep the given frames (ascending) as <dir>/<index>.jpg: frame-exact, and a damaged stream shows. */
+/**
+ * Decode the whole video once and keep the given frames (ascending) as <dir>/<index>.jpg: frame-exact, and a damaged stream shows.
+ * The file is limited-range BT.709 (scripts/export.ts converts the canvas JPEGs to it); a JPEG holds full-range BT.601, the
+ * canvas's own encoding, so the frames are converted back to that before blockDifference compares the planes. Without it
+ * the two matrices differ by up to 33 levels on a saturated colour (flat #00ff00; #d03030 13) on a correct export.
+ */
 async function decodeFrames(frames: number[], dir: string): Promise<boolean> {
   mkdirSync(dir, { recursive: true });
   const select = frames.map((f) => `eq(n\\,${f})`).join('+');
-  const r = await run(['ffmpeg', '-v', 'error', '-xerror', '-i', FILE, '-map', '0:v:0', '-vf', `select=${select}`, '-fps_mode', 'passthrough', '-q:v', '2', path.join(dir, '%04d.jpg')]);
+  const r = await run(['ffmpeg', '-v', 'error', '-xerror', '-i', FILE, '-map', '0:v:0', '-vf', `select=${select},scale=in_color_matrix=bt709:in_range=tv:out_color_matrix=bt601:out_range=pc,format=yuvj420p`, '-fps_mode', 'passthrough', '-q:v', '2', path.join(dir, '%04d.jpg')]);
   if (r.code !== 0 || r.err.trim()) { err('verify-decode', where, `the video does not decode cleanly: ${r.err.trim().split('\n').slice(-1)[0] || `ffmpeg exit ${r.code}`}`); return false; }
   const got = readdirSync(dir).length;
   if (got !== frames.length) { err('verify-decode', where, `decoded ${got} of the ${frames.length} frames asked for`); return false; }
@@ -270,7 +277,7 @@ try {
   const worst = picture.reduce<number | null>((a, p) => (p.difference === null ? a : Math.max(a ?? 0, p.difference)), null);
   log(`${where}: ${fileFrames} frames, ${picture.length} scenes compared${worst === null ? '' : ` (largest block difference ${worst})`}`);
   if (report.I !== undefined) log(`audio: ${report.I} LUFS, ${report.TP} dBTP${report.worstWindow ? `, worst window against ${report.reference} ${report.worstWindow.snr.toFixed(1)} dB at ${report.worstWindow.at} s` : ''}`);
-  log(`-> ${path.join(OUT, 'verify.json')}, sheet.jpg, phone.jpg`);
+  log(`-> ${path.join(OUT, 'verify.json')}${existsSync(path.join(OUT, 'sheet.jpg')) ? ', sheet.jpg, phone.jpg' : ''}`);
 } catch (e) {
   const message = e instanceof Error ? e.message : String(e);
   diags.push({ level: 'error', code: 'tool-error', path: where, message });
