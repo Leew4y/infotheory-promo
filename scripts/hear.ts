@@ -1,10 +1,11 @@
 /**
  * Transcribe a film's committed narration and compare it with the text each line was meant to say:
  *
- *   bun scripts/hear.ts --film <id>        (just hear <id>)
+ *   bun scripts/hear.ts --film <id> [--download]        (just hear <id> [--download])
  *
  * The recordings cannot be listened to by an agent; this is the nearest measurement. It uses the local `speech` tool
- * (Apple silicon: brew install speech; Qwen3-ASR 0.6B, about 680 MB on the first run, into .cache/asr/) on
+ * (Apple silicon: brew install speech; Qwen3-ASR 0.6B, about 680 MB on the first run, into .cache/asr/; the first run
+ * needs --download, so the model is fetched only after the person agreed to it) on
  * films/<id>/narration/<id>.flac, and compares with each line's `read` in the lock after dropping what the ear cannot
  * tell apart (punctuation, digits against Chinese numerals, 他/她/它, 的/得/地).
  *
@@ -13,7 +14,8 @@
  * worst first) and out/<id>/hear.json (every line).
  * - differs   the transcript is not the line: listen to it (reported, exit 0).
  * - wrong     under WRONG_BELOW of the characters match: this audio is not this line (exit 1).
- * - missing   a line of the lock has no audio or no transcript (exit 1); no line is ever passed unheard.
+ * - missing   a line of the lock has no audio or no transcript (exit 1); an empty transcript scores 0 and is wrong;
+ *             no line is ever passed unheard.
  * Exit code 0: nothing wrong or missing; 1: some line is; 2: the tool could not run (no lock, no speech tool).
  */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -32,7 +34,10 @@ const ids = Object.keys(lines);
 if (!ids.length) stop(`films/${FILM}/narration.lock.json has no lines`);
 
 const CACHE = path.join(ROOT, '.cache', 'asr');
-if (!existsSync(CACHE)) console.log('first run: the speech tool downloads its model (about 680 MB) into .cache/asr/');
+if (!existsSync(CACHE)) {
+  if (!Bun.argv.includes('--download')) stop('first run: the speech tool would download its recognition model (Qwen3-ASR 0.6B, about 680 MB) into .cache/asr/; run again with --download once the person agreed to it');
+  console.log('first run: the speech tool downloads its model (about 680 MB) into .cache/asr/');
+}
 const said = ids.map((id) => lines[id].read ?? lines[id].text).join('');
 const language = (said.match(/\p{Script=Han}/gu)?.length ?? 0) * 2 >= said.length ? 'chinese' : 'english';
 const p = Bun.spawn(['speech', 'transcribe-batch', AUDIO, '--language', language, '--extensions', 'flac', '--jsonl'], {

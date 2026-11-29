@@ -187,9 +187,9 @@ music film=film: (cues film)
 narrate film=film *args:
     bun scripts/narrate.ts --film {{film}} {{args}}
 
-# Transcribe the committed narration and compare it with what each line should say; out/<film>/hear.md lists what to listen to (Apple silicon).
-hear film=film:
-    bun scripts/hear.ts --film {{film}}
+# Transcribe the committed narration and compare it with what each line should say; out/<film>/hear.md lists what to listen to (Apple silicon). The first run needs --download (about 680 MB of model).
+hear film=film *args:
+    bun scripts/hear.ts --film {{film}} {{args}}
 
 # Final mix: the music with the narration over it, ducked and mastered -> out/<film>/master.wav (the export uses it); --music <file|none>.
 mix film=film *args: (build film)

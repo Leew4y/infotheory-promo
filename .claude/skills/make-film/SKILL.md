@@ -123,7 +123,7 @@ in a block whose other line ends in ？ or ！; use `displayText`. Then `just fo
 ```bash
 just plan-check <id>        # plan, modules, copy only from the plan, captures, narration lock, assets
 just validate <id>          # rendering, safe area, overlaps, contrast, glyphs, display punctuation (+ plan diagnostics)
-just hear <id>              # narrated films: the transcript against what each line should say (out/<id>/hear.md)
+just hear <id>              # narrated films: the transcript against what each line should say (out/<id>/hear.md); first run --download (680 MB), ask first
 just mix <id>               # final mix: every line >= 6 dB over the music, -16 LUFS
 ```
 
