@@ -276,9 +276,10 @@ def conv(bus, h):
     return np.stack([fftconvolve(BUS[bus][c], h[c])[:N].astype(F32) for c in range(2)])
 
 
-def render(wav_path, mp3_path):
+def render(wav_path, mp3_path, music_env=None):
     """Reverbs, mix, bus compression and look-ahead limiting, then the loudness-normalized WAV master (wav_path) and an
-    MP3 for the preview player encoded from it (mp3_path). The export muxes the WAV master."""
+    MP3 for the preview player encoded from it (mp3_path). The export muxes the WAV master. `music_env`, if given, is a
+    gain per sample applied to the music with its reverbs, before the effects join it: a score's rests and swells."""
     hall = ir([((0, 300), 1.5), ((300, 1500), 1.3), ((1500, 5000), .9), ((5000, 16000), .4)], 4.2, .028, 1)
     plate = ir([((0, 500), .6), ((500, 4000), .7), ((4000, 16000), .5)], 2.0, .008, 2)
     room = ir([((0, 400), .2), ((400, 6000), .18), ((6000, 16000), .09)], .7, .004, 3)
@@ -286,6 +287,8 @@ def render(wav_path, mp3_path):
     wet_music = conv('hall', hall) * .6 + conv('plate', plate) * .35 + conv('room', room) * .5
     wet_sfx = conv('sfxwet', plate) * .6
     music = BUS['mus'] + BUS['pad'] + wet_music
+    if music_env is not None:
+        music = music * music_env.astype(F32)
     sfx = BUS['sfx'] + wet_sfx
     mix = music * .95 + sfx
     mix = np.stack([hp(mix[c], 28) for c in range(2)])
