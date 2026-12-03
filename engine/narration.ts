@@ -5,7 +5,7 @@
  * shown in the captions), an optional English line for the captions and an optional reading for the voice (numbers,
  * versions, amounts written out as they are to be said). scripts/narrate.ts synthesizes each line into
  * films/<film>/narration/<id>.flac (committed: synthesis samples, so a line cannot be made again identically) and
- * writes the lock films/<film>/narration.lock.json: per line the text and reading it was made from, the audio's
+ * writes the lock films/<film>/narration.lock.json: per line the text, reading and take it was made from, the audio's
  * duration (speech only: silence trimmed) and sha256. The timeline depends only on the lock.
  *
  * Timing (Develata's decision, 2026-10-09: sentence level, no word alignment): a narrated scene lasts lead + its
@@ -41,6 +41,8 @@ export interface LockLine {
   backend?: string;
   /** The speech between pauses, seconds from the line's start (scripts/narrate.ts); captions follow it. */
   spans?: [number, number][];
+  /** The take the audio was made from; written only when > 0, so absent means 0 (and older locks stay valid). */
+  take?: number;
 }
 export interface NarrationLock { film: string; backend: string; model: string; voice: string; lines: Record<string, LockLine> }
 /** Where a line plays: film seconds. */
@@ -55,8 +57,8 @@ const starts = new Map<string, number>();
 
 /**
  * Install the film's narration (in film.ts, after defineFilm, before the scenes). The lock must be the film's and the
- * script's voice, and hold every line, made from the same text and reading, with a positive duration; otherwise the
- * film refuses to load (run just narrate <film>).
+ * script's voice, and hold every line, made from the same text, reading and take (absent and 0 are the same take), with
+ * a positive duration; otherwise the film refuses to load (run just narrate <film>).
  */
 export function checkNarrationLock(s: NarrationScript, l: NarrationLock, f: string): void {
   if (!l || !l.lines || typeof l.lines !== 'object') throw new Error('narration: malformed lock (run just narrate)');
@@ -70,6 +72,8 @@ export function checkNarrationLock(s: NarrationScript, l: NarrationLock, f: stri
     const e = l.lines[line.id];
     if (!e) throw new Error(`narration: line "${line.id}" has no audio in the lock (run just narrate)`);
     if (e.text !== line.text || e.read !== (line.read ?? line.text)) throw new Error(`narration: line "${line.id}" changed since it was synthesized (run just narrate)`);
+    if (line.take !== undefined && !(Number.isInteger(line.take) && line.take >= 0)) throw new Error(`narration: line "${line.id}": take must be a whole number >= 0`);
+    if ((e.take ?? 0) !== (line.take ?? 0)) throw new Error(`narration: line "${line.id}" was synthesized as take ${e.take ?? 0}, the script asks for take ${line.take ?? 0} (run just narrate)`);
     if (!(Number.isFinite(e.duration) && e.duration > 0)) throw new Error(`narration: line "${line.id}" has duration ${e.duration} in the lock`);
     if (line.pause !== undefined && !(Number.isFinite(line.pause) && line.pause >= 0)) throw new Error(`narration: line "${line.id}": pause must be >= 0`);
   }

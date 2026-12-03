@@ -15,9 +15,12 @@
  *   1. narrate: the lock holds every line with the expected duration and the sha256 of its committed FLAC; a second
  *      run synthesizes nothing; a caption-only change updates the lock without synthesis; a changed reading
  *      synthesizes that line only; a lost audio file is an error until --resynth names it; a synthesis that fails
- *      half-way (test hook) leaves the lock and every committed FLAC as they were;
+ *      half-way (test hook) leaves the lock and every committed FLAC as they were; take 0 is no take (nothing
+ *      synthesized), take 1 synthesizes that line and the lock records it, and dropping the take again synthesizes it
+ *      back with no take in the lock;
  *   2. the page: scene lengths, placements (film seconds) and captions as worked out above; validate has no errors,
- *      and a script line placed in no scene is a narration-unplaced error;
+ *      a script line placed in no scene is a narration-unplaced error, and a script that changed only a line's take
+ *      (not narrated) does not load;
  *   3. the export refuses a film with narration but no final mix; mix over pink-noise beds (quiet, loud, a 4 s bed that
  *      must loop, a 30 s bed that must be cut): integrated loudness -16 ± 0.5 LUFS, true peak <= -1.5 dBTP, the master
  *      as long as the film, in every line's window the master >= 6 dB louder than the bed alone (outside every
@@ -135,6 +138,23 @@ try {
   const leftovers = readdirSync(path.join(FILM, 'narration')).filter((n) => n.startsWith('.'));
   check(half.code !== 0 && readFileSync(lockFile, 'utf8') === lockBytes && intactAfter && !leftovers.length,
     'a synthesis failing half-way leaves the lock and every committed FLAC untouched', `half-way failure: ${half.code}, lock ${readFileSync(lockFile, 'utf8') === lockBytes ? 'kept' : 'changed'}, files intact ${intactAfter}, leftovers ${leftovers.join(', ')}`);
+  const takeOf = (take: number | undefined) => {
+    const t = structuredClone(caption);
+    t.lines[1].take = take; // price
+    return t;
+  };
+  writeScript(takeOf(0));
+  const t0 = narrate();
+  check(t0.code === 0 && /0 synthesized/.test(t0.out) && !('take' in readLock().lines.price), 'take 0 is no take: nothing synthesized, no take in the lock', `take 0: ${t0.code} ${t0.out.trim()}`);
+  writeScript(takeOf(1));
+  const t1 = narrate();
+  const t1again = narrate();
+  check(t1.code === 0 && /1 synthesized/.test(t1.out) && t1again.code === 0 && /0 synthesized/.test(t1again.out) && readLock().lines.price.take === 1,
+    'take 1 synthesizes that line only, and the lock records take 1', `take 1: ${t1.code} ${t1.out.trim()} / again ${t1again.out.trim()} / lock take ${readLock().lines.price.take}`);
+  writeScript(caption);
+  const tBack = narrate();
+  check(tBack.code === 0 && /1 synthesized/.test(tBack.out) && !('take' in readLock().lines.price),
+    'dropping the take synthesizes the line again, and the lock has no take', `take dropped: ${tBack.code} ${tBack.out.trim()} / ${JSON.stringify(readLock().lines.price)}`);
 
   // the film: capture, film.ts with the narration, three scenes
   await makeNumberedVideo(path.join(WORK, 'app.mp4'), 5, 30);
@@ -184,6 +204,14 @@ narratedScene({ name: 'outro', kind: 'page', draw(lt) {
   writeScript(caption);
   step('narrate without stray', narrate());
   step('build again', run(['bunx', 'vite', 'build'], { FILM: ID }));
+  // only the take changed and narrate not run: the old audio is another sample, so the page refuses the lock
+  writeScript(takeOf(1));
+  step('build stale take', run(['bunx', 'vite', 'build'], { FILM: ID }));
+  const st1 = run(['bun', 'scripts/export.ts', '--film', ID, '--timeline', path.join(WORK, 'timeline-stale.json')]);
+  check(st1.code !== 0 && /synthesized as take 0, the script asks for take 1/.test(st1.err + st1.out), 'a script that changed only a take, not narrated, does not load',
+    `stale take: ${st1.code} ${(st1.err + st1.out).trim().split('\n').slice(-3).join(' ')}`);
+  writeScript(caption);
+  step('build without the take', run(['bunx', 'vite', 'build'], { FILM: ID }));
 
   // 3. no final mix: refused; then mixes over several beds
   const mp4 = path.join(WORK, 'film.mp4');

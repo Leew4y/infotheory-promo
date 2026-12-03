@@ -7,7 +7,8 @@
  * (prompt transcript, prompt file, source, licence). Each line is identified by a key: the hash of the adapter version,
  * backend, model (with its pinned revision), the voice prompt's sha256 and transcript, the reading, speed and seed
  * (from the line id and its optional take: another take samples the same reading again). The caption text is not in
- * the key: changing only the text updates the lock, not the audio.
+ * the key: changing only the text updates the lock, not the audio. A take > 0 is also written into the line's lock
+ * entry, so a film whose script names another take than its lock refuses to load (engine/narration.ts).
  *
  * Backends: cosyvoice3 (PyTorch; Windows, Linux) and cosyvoice3-mlx (the same model converted to MLX; Apple silicon)
  * read the same voice prompt; fake is for tests. Without --backend new lines use this machine's default (cosyvoice3-mlx
@@ -196,7 +197,9 @@ try {
     const intact = e && existsSync(file) && sha256(readFileSync(file)) === e.sha256;
     if (e && e.key === keyOf(made, read, seed) && !resynth.has(l.id)) {
       if (!intact) fail(`line "${l.id}": its audio ${path.relative(ROOT, file)} is missing or not the one in the lock; restore it, or make it again with --resynth ${l.id} (the timing will change)`);
-      lines[l.id] = { ...e, backend: made, text: l.text, spans: speechSpans(file) };
+      // the key holds the seed, so a matching key is the script's take: record it (absent for 0), as for new audio
+      const { take: _was, ...kept } = e;
+      lines[l.id] = { ...kept, backend: made, text: l.text, spans: speechSpans(file), ...(l.take ? { take: l.take } : {}) };
     } else todo.push({ id: l.id, read, seed, key: keyOf(backend, read, seed) });
   }
   if (todo.length && M.dir && !existsSync(path.join(M.dir, M.marker!))) fail(`model not found in ${path.relative(ROOT, M.dir)}: run just tts-setup`);
@@ -230,7 +233,7 @@ try {
         const l = script.lines.find((x) => x.id === t.id)!;
         const duration = samples / rate;
         const was = old?.lines[t.id]?.duration;
-        lines[t.id] = { text: l.text, read: t.read, duration, sha256: sha256(readFileSync(tmp)), key: t.key, backend, spans: speechSpans(tmp) };
+        lines[t.id] = { text: l.text, read: t.read, duration, sha256: sha256(readFileSync(tmp)), key: t.key, backend, spans: speechSpans(tmp), ...(l.take ? { take: l.take } : {}) };
         console.log(`  ${t.id}: ${duration.toFixed(3)}s${was !== undefined ? ` (was ${was.toFixed(3)}s)` : ''}`);
       }
     }

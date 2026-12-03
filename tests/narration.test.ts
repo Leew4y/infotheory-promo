@@ -2,7 +2,7 @@
 import { expect, test } from 'bun:test';
 import { defineFilm, FRAMES } from '../engine/film';
 import { scene } from '../engine/scene';
-import { narratedScene, narrationReport, captionWidth, placeNarration, plainReading, readingSplits, sentences, sentenceSubs, splitCaption, spokenLength, syncSubs, useNarration, vo, type NarrationLock, type NarrationScript } from '../engine/narration';
+import { checkNarrationLock, narratedScene, narrationReport, captionWidth, placeNarration, plainReading, readingSplits, sentences, sentenceSubs, splitCaption, spokenLength, syncSubs, useNarration, vo, type NarrationLock, type NarrationScript } from '../engine/narration';
 
 defineFilm({ id: 'narration-test', fps: 30, bpm: 80, chapters: 1 });
 const script: NarrationScript = {
@@ -26,6 +26,20 @@ test('a stale or foreign lock is refused', () => {
   expect(() => useNarration(script, { ...lock, lines: { ...lock.lines, b: entry('旧的', 2) } })).toThrow(/changed/);
   expect(() => useNarration(script, { ...lock, lines: { ...lock.lines, a: entry('版本 v2.1', 1) } })).toThrow(/changed/); // reading changed
   expect(() => useNarration(script, { ...lock, lines: { ...lock.lines, c: entry('两秒的旁白', 0) } })).toThrow(/duration/);
+});
+
+test('a lock made from another take is refused; absent and 0 are the same take', () => {
+  const withTake = (take: number | undefined) => ({ ...script, lines: script.lines.map((l) => (l.id === 'b' ? { ...l, take } : l)) });
+  const lockTake = (take: number) => ({ ...lock, lines: { ...lock.lines, b: { ...entry('第二句', 2), take } } });
+  // only the take changed (text and reading as in the lock): the old audio is another sample, refused
+  expect(() => checkNarrationLock(withTake(1), lock, 'narration-test')).toThrow(/take 0, the script asks for take 1/);
+  expect(() => checkNarrationLock(withTake(undefined), lockTake(2), 'narration-test')).toThrow(/take 2, the script asks for take 0/);
+  expect(() => checkNarrationLock(withTake(1), lockTake(2), 'narration-test')).toThrow(/take 2, the script asks for take 1/);
+  expect(() => checkNarrationLock(withTake(1.5), lockTake(1), 'narration-test')).toThrow(/whole number/);
+  // absent and 0 on either side are the same take, so locks made before takes existed stay valid
+  expect(() => checkNarrationLock(withTake(0), lock, 'narration-test')).not.toThrow();
+  expect(() => checkNarrationLock(withTake(undefined), lockTake(0), 'narration-test')).not.toThrow();
+  expect(() => checkNarrationLock(withTake(3), lockTake(3), 'narration-test')).not.toThrow();
 });
 
 test('a scene lasts lead + lines + gaps + tail, rounded up to whole frames; lines are captions', () => {
