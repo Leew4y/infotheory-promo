@@ -19,7 +19,9 @@
  *   uses the older path (the data URL returned over the DevTools protocol), for comparison.
  *                         [--audio out/<id>/music.wav | --noaudio] [--deadline <seconds>]
  *     --no-captions: the picture without captions (?captions=0), for a layout that sets them itself (a vertical cut
- *     from timeline.json's captions).
+ *     from timeline.json's captions); written to out/<id>/<id>[-<style>][-<res>p][-x]-nocaptions[-draft].mp4 unless
+ *     --out, so it never replaces the captioned export (verify it with verify.ts --no-captions); shots go to
+ *     out/<id>/shots[-<style>]-nocaptions.
  *   bun scripts/export.ts --film <id> --shots 5,20.5,60 [--dir out/<id>/shots]  write single frames (JPEG) for checking
  *   bun scripts/export.ts --film <id> --cues [films/<id>/cues.json]          dump the sound-effect cue sheet for the score
  *   bun scripts/export.ts --film <id> --timeline [films/<id>/timeline.json]  dump the resolved timeline (scene frames / seconds)
@@ -108,7 +110,8 @@ const FOR = opt('for');
 if (FOR !== undefined && FOR !== 'x') { console.error(`--for ${FOR}: x is the only preset (or give --maxrate)`); process.exit(2); }
 const MAXRATE = opt('maxrate') ?? (FOR === 'x' ? '20' : undefined);
 if (MAXRATE !== undefined && !(Number(MAXRATE) > 0)) { console.error(`--maxrate ${MAXRATE}: Mbit/s, a positive number`); process.exit(2); }
-const OUT = path.resolve(ROOT, opt('out', `out/${FILM}/${FILM}${STYLE ? `-${STYLE}` : ''}${RES ? `-${RES}p` : ''}${FOR ? `-${FOR}` : ''}${DRAFT ? '-draft' : ''}.mp4`)!);
+const NO_CAPTIONS = flag('no-captions');
+const OUT = path.resolve(ROOT, opt('out', `out/${FILM}/${FILM}${STYLE ? `-${STYLE}` : ''}${RES ? `-${RES}p` : ''}${FOR ? `-${FOR}` : ''}${NO_CAPTIONS ? '-nocaptions' : ''}${DRAFT ? '-draft' : ''}.mp4`)!);
 // the audio: --audio, else the final mix out/<film>/master.wav (music + narration, audio/mix.py) when there is one, else
 // the score's loudness-normalized master out/<film>/music.wav (the MP3s are only for the preview player). A final mix
 // must still match what it was made from (master.json: the music, the narration lock, the placements), checked below.
@@ -338,7 +341,7 @@ async function launch(id: number, chrome: string, url: string, fps: () => number
   const page = await browser.newPage();
   page.on('pageerror', (e: unknown) => console.error(`worker ${id} page error:`, e instanceof Error ? e.message : String(e)));
   page.on('console', (m) => { if (m.type() === 'error') console.error(`worker ${id} console.error:`, m.text()); });
-  const query = [RES && !SINGLE ? `res=${RES}` : '', flag('no-captions') ? 'captions=0' : ''].filter(Boolean).join('&');
+  const query = [RES && !SINGLE ? `res=${RES}` : '', NO_CAPTIONS ? 'captions=0' : ''].filter(Boolean).join('&');
   await loadFilm(page, url, FILM, STYLE ?? '', 60_000, query);
   const frame = async (t: number): Promise<Buffer> => {
     const durl: string = await page.evaluate((t, f, k) => window.__frame(t, f, k), t, fps(), DRAFT ? 1 : 3);
@@ -421,7 +424,7 @@ try {
       console.log(`wrote ${cues.length} cues to ${file}`);
     }
   } else if (flag('shots')) {
-    const dir = path.resolve(ROOT, opt('dir', `out/${FILM}/shots${STYLE ? `-${STYLE}` : ''}`)!);
+    const dir = path.resolve(ROOT, opt('dir', `out/${FILM}/shots${STYLE ? `-${STYLE}` : ''}${NO_CAPTIONS ? '-nocaptions' : ''}`)!);
     mkdirSync(dir, { recursive: true });
     for (const t of opt('shots', '0')!.split(',').map(Number)) {
       const f = path.join(dir, `t${t.toFixed(2).padStart(7, '0')}.jpg`);

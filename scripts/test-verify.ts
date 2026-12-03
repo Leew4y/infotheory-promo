@@ -13,7 +13,10 @@
  *      - another tone of the same loudness (verify-audio-stale);
  *      - no audio (verify-audio; passes with --noaudio);
  *      - a file cut in half (verify-decode);
- *   3. a wrong --res (verify-size), and a missing file (exit 2).
+ *   3. a wrong --res (verify-size), and a missing file (exit 2);
+ *   4. an export with --no-captions: it is written next to the captioned one (which stays as it was) and passes
+ *      verify --no-captions; verified in the other mode, each file fails verify-picture. The fixture's first caption is
+ *      stretched over the middle of its scene, so a caption is on a sampled frame.
  * Only the directories this run created are removed afterwards (also on failure). Needs uv (fonts), ffmpeg, Chrome.
  * Exit code 0 when every case behaves as expected, 1 otherwise.
  */
@@ -61,6 +64,10 @@ try {
   const made = run(['bun', 'scripts/new-film.ts', ID, '--style', 'nebula']);
   if (made.code === 0) owned.push(FILM);
   step('new-film', made);
+  // a caption fully shown on the idea scene's middle frame (4.5 s into its 9 s), the frame verify samples
+  const idea = path.join(FILM, 'scenes', 'idea.ts'), src = readFileSync(idea, 'utf8');
+  if (!src.includes('[1.0, 4.4, ') || !src.includes('[5.0, 8.4, ')) throw new Error('templates/film/scenes/idea.ts: its captions moved; update the no-captions cases');
+  writeFileSync(idea, src.replace('[1.0, 4.4, ', '[1.0, 6.0, ').replace('[5.0, 8.4, ', '[6.6, 8.4, '));
   step('fonts', run(['bun', 'scripts/fonts.ts', '--film', ID]));
   step('build', run(['bunx', 'vite', 'build']));
   mkdirSync(OUT, { recursive: true });
@@ -80,6 +87,18 @@ try {
   const rec = JSON.parse(readFileSync(path.join(report, 'verify.json'), 'utf8'));
   if (!/^[0-9a-f]{64}$/.test(rec.sha256) || rec.picture.some((p: { difference: unknown }) => typeof p.difference !== 'number'))
     failures.push('clean: verify.json lacks the sha256 or a picture measurement');
+  if (rec.captions !== true) failures.push('clean: verify.json does not say captions: true');
+
+  // --no-captions: its own file and its own verify mode
+  const captioned = readFileSync(VIDEO), CLEAN = path.join(OUT, `${ID}-nocaptions.mp4`);
+  step('export --no-captions', run(['bun', 'scripts/export.ts', '--film', ID, '--workers', '2', '--audio', TONE, '--no-captions']));
+  if (!existsSync(CLEAN)) failures.push(`--no-captions: ${path.relative(ROOT, CLEAN)} not written`);
+  if (!readFileSync(VIDEO).equals(captioned)) failures.push('--no-captions: the captioned export was replaced');
+  expectCodes('a --no-captions export, verify --no-captions', verify('--no-captions'), []);
+  const recClean = path.join(OUT, 'verify-nocaptions', 'verify.json');
+  if (!existsSync(recClean) || JSON.parse(readFileSync(recClean, 'utf8')).captions !== false) failures.push('--no-captions: out/<film>/verify-nocaptions/verify.json missing or not captions: false');
+  if (existsSync(CLEAN)) expectCodes('a --no-captions export verified with captions (a caption on a sampled frame)', verify('--file', path.relative(ROOT, CLEAN)), ['verify-picture']);
+  expectCodes('the captioned export verified --no-captions', verify('--no-captions', '--file', path.relative(ROOT, VIDEO)), ['verify-picture']);
 
   const copy = (name: string, ...args: string[]) => {
     const f = path.join(OUT, name);
