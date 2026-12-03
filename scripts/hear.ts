@@ -8,8 +8,9 @@
  * needs --download, so the model is fetched only after the person agreed to it) on
  * films/<id>/narration/<id>.flac, and compares with each line's `read` in the lock after dropping what the ear cannot
  * tell apart (punctuation, digits against Chinese numerals, 他/她/它, 的/得/地) and the voice's markup (a control tag
- * such as [breath] counts as nothing; a pinyin syllable such as [zh][ǎng] matches any one Chinese character). The
- * transcription language is chosen from the readings with the markup taken out.
+ * such as [breath] counts as nothing; a pinyin syllable such as [zh][ǎng] matches any one Chinese character, so a
+ * misread character there is not caught). The transcription language is chosen from the readings with the markup
+ * taken out.
  *
  * It gives evidence, and a person judges. A recogniser also makes mistakes, and writes a name its own way (Clay as 克莱),
  * so most lines reported as differing are fine: listen to those it names. Writes out/<id>/hear.md (the lines that differ,

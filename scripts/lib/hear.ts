@@ -35,7 +35,8 @@ function distance(a: string[], b: string[]): number {
  * 1 when the two say the same after normalize(), falling to 0 with the edit distance over the longer one. The meant
  * text is a reading and may carry the voice's markup (engine/narration.ts plainReading): a control tag such as
  * [breath] says nothing and is dropped; a pinyin syllable such as [zh][ǎng] says one character, which the reading does
- * not name, so it matches any one Chinese character heard (a homophone passes; a missing or extra character does not).
+ * not name, so any one Chinese character heard there passes, a wrong one included: a misread character at a pinyin
+ * syllable is not caught (a missing or an extra one still counts).
  */
 export function similarity(meant: string, heard: string): number {
   const a = [...normalize(plainReading(meant))], b = [...normalize(heard)];

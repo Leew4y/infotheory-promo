@@ -33,8 +33,10 @@ test('voice markup in the reading: control tags say nothing, a pinyin syllable i
   expect(similarity('<strong>你</strong>好[quick_breath]，[laughter]我算过了', '你好，我算过了。')).toBe(1);
   expect(similarity('你每天[zh][ǎng]高一倍', '你每天长高一倍')).toBe(1);
   expect(similarity('[j][iào]准', '校准')).toBe(1);
-  // the syllable names no character, so a homophone passes; a missing or an extra character does not
+  // the syllable names no character, so any character passes there, a wrong one included (a known blind spot);
+  // a missing or an extra character does not
   expect(similarity('[j][iào]准', '叫准')).toBe(1);
+  expect(similarity('[zh][ǎng]高', '常高')).toBe(1);
   expect(similarity('[j][iào]准', '准')).toBe(0.5);
   expect(similarity('[j][iào]准', 'jiao准')).toBeLessThan(0.5);
   expect(similarity('[breath]你好', '你们好')).toBeCloseTo(2 / 3, 12);
