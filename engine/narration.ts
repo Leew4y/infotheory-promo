@@ -312,41 +312,67 @@ const weight = (c: string): number => (/[A-Za-z]/.test(c) ? 0.25 : 1);
  * line: words shown only as display text are spoken without a caption): the captions' letters and
  * CJK characters (not digits: the reading writes numbers out) are found in order in the reading; a boundary is the
  * end of the previous caption's last character, or, when that caption ends in digits (read out after it), the start
- * of this caption's first character; the first caption starts at its first character. Null when a caption's characters are not in the reading in order.
+ * of this caption's first character; the first caption starts at its first character.
+ *
+ * A pinyin syllable in the reading (PINYIN_SLOT) stands for one CJK character the reading does not name, so it can
+ * match any of them; and a reading may say more than its captions (an uncaptioned prefix, a number read out), so a
+ * repeated character can be found in more than one place. Of all the ways to find every caption character in order,
+ * those that match the most characters exactly (not at a slot) are kept; if they do not all give the same boundaries,
+ * the boundaries are ambiguous. Null when a caption's characters are not in the reading in order, or ambiguous (the
+ * caller then times the captions by their spoken length).
  */
 export function readingSplits(captions: string[], read: string): number[] | null {
   const r = [...bare(plainReading(read))];
   const cum = [0];
   for (const c of r) cum.push(cum[cum.length - 1] + weight(c));
   const total = cum[r.length] || 1;
-  let at = 0;
-  const firsts: number[] = [], lasts: number[] = [];
-  // a pinyin syllable in the reading (PINYIN_SLOT) stands for whichever CJK character of the text it replaces
-  const find = (c: string, from: number): number => {
-    for (let k = from; k < r.length; k++) if (r[k] === c || (r[k] === PINYIN_SLOT && /[㐀-鿿]/.test(c))) return k;
-    return -1;
-  };
-  for (const cap of captions) {
-    const cs = [...bare(cap)].filter((c) => !/\p{N}/u.test(c)); // digits: the reading writes numbers out
-    let first = -1;
-    for (const c of cs) {
-      const k = find(c, at);
-      if (k < 0) return null;
-      if (first < 0) first = k;
-      at = k + 1;
-    }
-    firsts.push(first < 0 ? at : first);
-    lasts.push(at);
+  const caps = captions.map((cap) => [...bare(cap)].filter((c) => !/\p{N}/u.test(c))); // digits: the reading writes numbers out
+  const cs = caps.flat();
+  const n = cs.length, m = r.length, NO = -Infinity;
+  // caption character i found at reading character k: 1 the same character, 0 a pinyin slot for a CJK one, NO otherwise
+  const gain = (i: number, k: number): number => (r[k] === cs[i] ? 1 : r[k] === PINYIN_SLOT && /[㐀-鿿]/.test(cs[i]) ? 0 : NO);
+  // after[i][k]: the most exact matches finding cs[i..] in r[k..]; before[i][k]: finding cs[..i) in r[..k)
+  const after = Array.from({ length: n + 1 }, (_, i) => new Array<number>(m + 1).fill(i === n ? 0 : NO));
+  for (let i = n - 1; i >= 0; i--) for (let k = m - 1; k >= 0; k--) after[i][k] = Math.max(after[i][k + 1], gain(i, k) + after[i + 1][k + 1]);
+  const before = Array.from({ length: n + 1 }, (_, i) => new Array<number>(m + 1).fill(i === 0 ? 0 : NO));
+  for (let i = 1; i <= n; i++) for (let k = 1; k <= m; k++) before[i][k] = Math.max(before[i][k - 1], gain(i - 1, k - 1) + before[i - 1][k - 1]);
+  const best = after[0][0];
+  if (best === NO) return null;
+  // the best placements are closed under taking the earlier (or later) of two at every character, so the earliest and
+  // the latest best placement bound them all: where these two agree, every best placement agrees
+  const early: number[] = [], late = new Array<number>(n);
+  for (let i = 0, k = 0, need = best; i < n; i++, k++) {
+    while (gain(i, k) + after[i + 1][k + 1] !== need) k++;
+    early.push(k);
+    need -= gain(i, k);
+  }
+  for (let i = n - 1, k = m - 1, need = best; i >= 0; i--, k--) {
+    while (gain(i, k) + before[i][k] !== need) k--;
+    late[i] = k;
+    need -= gain(i, k);
   }
   const tail = (x: string) => bare(x).match(/\p{N}+$/u)?.[0].length ?? 0, head = (x: string) => bare(x).match(/^\p{N}+/u)?.[0].length ?? 0;
-  return captions.map((_, k) => {
-    if (k === 0) return head(captions[0]) ? 0 : cum[firsts[0]] / total; // leading digits are read first
-    // digits are read out between the previous caption's last letter and this one's first: shared by digit count
-    const dp = tail(captions[k - 1]), dn = head(captions[k]);
-    const at = dp + dn ? lasts[k - 1] + ((firsts[k] - lasts[k - 1]) * dp) / (dp + dn) : lasts[k - 1];
-    const lo = Math.floor(at), frac = at - lo;
-    return (cum[lo] + (lo < r.length ? frac * weight(r[lo]) : 0)) / total;
-  });
+  const splits = (pos: number[]): number[] => {
+    const firsts: number[] = [], lasts: number[] = [];
+    let at = 0, j = 0;
+    for (const c of caps) {
+      const first = c.length ? pos[j] : at;
+      if (c.length) at = pos[j + c.length - 1] + 1;
+      j += c.length;
+      firsts.push(first);
+      lasts.push(at);
+    }
+    return captions.map((_, k) => {
+      if (k === 0) return head(captions[0]) ? 0 : cum[firsts[0]] / total; // leading digits are read first
+      // digits are read out between the previous caption's last letter and this one's first: shared by digit count
+      const dp = tail(captions[k - 1]), dn = head(captions[k]);
+      const at = dp + dn ? lasts[k - 1] + ((firsts[k] - lasts[k - 1]) * dp) / (dp + dn) : lasts[k - 1];
+      const lo = Math.floor(at), frac = at - lo;
+      return (cum[lo] + (lo < r.length ? frac * weight(r[lo]) : 0)) / total;
+    });
+  };
+  const a = splits(early), b = splits(late);
+  return a.every((x, k) => Math.abs(x - b[k]) < 1e-9) ? a : null;
 }
 
 /**

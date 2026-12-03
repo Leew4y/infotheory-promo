@@ -105,6 +105,15 @@ test('caption boundaries are found in the reading: numbers written out, Latin wo
   expect(readingSplits(['要紧的是独立'], '公布不等于检验要紧的是独立')![0]).toBeCloseTo(7 / 13, 9);
   expect(readingSplits(['7 月，一份', '报告'], '七月，一份报告')![0]).toBe(0); // opens with a number read out
   expect(readingSplits(['不在', '这句话里'], '完全不同')).toBeNull();
+  // repeated characters: a boundary is given only where every way of finding the captions agrees
+  expect(readingSplits(['好的', '好的'], '好的好的')).toEqual([0, 2 / 4]);
+  expect(readingSplits(['好的'], '好的好的')).toBeNull(); // an uncaptioned 好的 before or after it
+  expect(readingSplits(['是'], '是不是')).toBeNull();
+  expect(readingSplits(['不是'], '是不是')).toEqual([1 / 3]); // the only 不 fixes it
+  expect(readingSplits(['一个', '一个'], '一个一个')).toEqual([0, 2 / 4]);
+  // an uncaptioned prefix that repeats a caption's character elsewhere in the reading
+  expect(readingSplits(['说的是'], '他说的是')).toEqual([1 / 4]);
+  expect(readingSplits(['第一', '天'], '第一天第一')).toEqual([0, 2 / 5]);
 });
 
 test('voice markup in the reading: tags say nothing, a pinyin syllable says one character of the text', () => {
@@ -113,6 +122,14 @@ test('voice markup in the reading: tags say nothing, a pinyin syllable says one 
   expect(r[0]).toBe(0);
   expect(r[1]).toBeCloseTo(5 / 16, 9);
   expect(plainReading('[breath]这[zh][ī]钟，偏[ch][ā]，[è]')).toBe('这囗钟，偏囗，囗');
+  // an uncaptioned pinyin prefix: 校 is found as itself, not at the slot before it (Develata's case: was [0, 1/3])
+  expect(readingSplits(['校', '准'], '[m][ā]校准')).toEqual([1 / 3, 2 / 3]);
+  // a slot is used where the character itself is not in the reading
+  expect(readingSplits(['长高', '一倍'], '[zh][ǎng]高一倍')).toEqual([0, 2 / 4]);
+  expect(readingSplits(['准', '准'], '[zh][ǔn]准准')).toEqual([1 / 3, 2 / 3]);
+  // two slots, one caption character: either could be it, so no boundary is given
+  expect(readingSplits(['校'], '[j][iào][j][iào]')).toBeNull();
+  expect(readingSplits(['你', '好'], '[n][ǐ][n][ǐ]好')).toBeNull();
 });
 
 test('captions split into phrases: one sentence each, balanced, cut only at punctuation or spaces (PR #9 review)', () => {
