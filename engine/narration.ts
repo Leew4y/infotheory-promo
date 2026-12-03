@@ -293,7 +293,7 @@ const bare = (s: string): string => (s.match(/[\p{L}\p{N}]/gu) ?? []).join('');
 const VOICE_TAG = /<\/?[a-z]+>|\[(?:breath|quick_breath|noise|laughter|cough|clucking|accent|hissing|sigh|vocalized-noise|lipsmack|mn)\]/g;
 const PINYIN = /(?:\[(?:zh|ch|sh|[bpmfdtnlgkhjqxrzcsyw])\])?\[[a-zāáǎàēéěèīíǐìōóǒòūúǔùüǖǘǚǜ]+\]/g;
 /** The character a pinyin syllable leaves in a plain reading: any CJK character of the text matches it. */
-const PINYIN_SLOT = '囗';
+export const PINYIN_SLOT = '囗';
 /** A reading with its voice markup taken out: tags removed, each pinyin syllable one PINYIN_SLOT. */
 export const plainReading = (read: string): string => read.replace(VOICE_TAG, '').replace(PINYIN, PINYIN_SLOT);
 /** Seconds a line's last caption stays after its speech ends (unless the next line or caption starts sooner). */

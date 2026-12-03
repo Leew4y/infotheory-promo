@@ -1,4 +1,5 @@
 /** Comparing what a narration line was meant to say with what speech recognition heard (scripts/hear.ts). */
+import { PINYIN_SLOT, plainReading } from '../../engine/narration';
 
 /** Below this share of matching characters the audio is not the line; the lowest real line so far is 0.718 (full of product names, which a recogniser spells its own way). */
 export const WRONG_BELOW = 0.5;
@@ -15,21 +16,37 @@ export function normalize(s: string): string {
     .replace(/[^\p{L}\p{N}]/gu, '');
 }
 
-function distance(a: string, b: string): number {
+const HAN = /\p{Script=Han}/u;
+/** Edit distance; a PINYIN_SLOT in the meant text matches any one Chinese character heard. */
+function distance(a: string[], b: string[]): number {
   let prev = Array.from({ length: b.length + 1 }, (_, i) => i);
   for (let i = 1; i <= a.length; i++) {
     const row = [i];
-    for (let j = 1; j <= b.length; j++) row[j] = Math.min(prev[j] + 1, row[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    for (let j = 1; j <= b.length; j++) {
+      const same = a[i - 1] === b[j - 1] || (a[i - 1] === PINYIN_SLOT && HAN.test(b[j - 1]));
+      row[j] = Math.min(prev[j] + 1, row[j - 1] + 1, prev[j - 1] + (same ? 0 : 1));
+    }
     prev = row;
   }
   return prev[b.length];
 }
 
-/** 1 when the two say the same after normalize(), falling to 0 with the edit distance over the longer one. */
+/**
+ * 1 when the two say the same after normalize(), falling to 0 with the edit distance over the longer one. The meant
+ * text is a reading and may carry the voice's markup (engine/narration.ts plainReading): a control tag such as
+ * [breath] says nothing and is dropped; a pinyin syllable such as [zh][ǎng] says one character, which the reading does
+ * not name, so it matches any one Chinese character heard (a homophone passes; a missing or extra character does not).
+ */
 export function similarity(meant: string, heard: string): number {
-  const a = normalize(meant), b = normalize(heard);
+  const a = [...normalize(plainReading(meant))], b = [...normalize(heard)];
   const longer = Math.max(a.length, b.length);
   return longer ? 1 - distance(a, b) / longer : 1;
+}
+
+/** The language to transcribe in: Chinese when at least half of what the readings say (markup out) is Chinese characters. */
+export function languageOf(reads: string[]): 'chinese' | 'english' {
+  const said = reads.map(plainReading).join('');
+  return (said.match(/\p{Script=Han}/gu)?.length ?? 0) * 2 >= said.length ? 'chinese' : 'english';
 }
 
 /** speech transcribe-batch --jsonl: file stem -> text. Other output lines (progress) are not JSON objects and are skipped. */
