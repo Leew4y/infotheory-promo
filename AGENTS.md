@@ -47,7 +47,7 @@ Every film command takes the film id first (default `infotheory`); outputs go to
 | `just fonts <film>` | font subsets for the film's text, per style (run after changing any text) |
 | `just glyphs <film> [--style id]` | glyph proof for review: the film's character set in every font of each style, drawn from the committed subsets at 48 px with code points and the character in the system font beside it → `out/<film>/glyphs/<style>/NN-<face>.png` + `index.json` |
 | `just glyph-check <font-id>[,<id>] (--text <chars> \| --film <film> [--style id]) [--ref id] [--json]` | the glyph check `just fonts` runs, on catalog CJK fonts without subsetting: vet a font before a style uses it; exit 1 on an error |
-| `just validate <film> [--style id]` | schema, timeline, rendering, text inside the 5 % safe area, no overlapping text, WCAG AA contrast (as exported, glyph by glyph, on sampled frames), display punctuation (warning); `--json` gives the diagnostics list |
+| `just validate <film> [--style id]` | schema, timeline, rendering, text inside the 5 % safe area, no overlapping text, WCAG AA contrast (as exported, glyph by glyph, on sampled frames), display punctuation (warning); `--json` gives the diagnostics list; `--no-captions` checks the picture as `--no-captions` exports it |
 | `just sheet <film> [--style a,b]` | contact sheet of representative moments in every style: `out/<film>/sheet/sheet.jpg`, the same at the width a phone shows `phone.jpg` (look at it unscaled), + `sheet.json` |
 | `just sheet-compare <film> <style>[,<style>] [--times t1,t2]` | the same sheet with styles the film does not use (its styles first) → `out/<film>/sheet-compare/`: for one build it writes their font bundles and adds them to `film.ts` / `film-plan.json`, then restores both byte for byte (also after Ctrl+C; a killed run is undone by the next one) |
 | `just texts <film> [--style id]` | every displayed and spoken text for fact-checking → `out/<film>/texts.md` + `texts.json`: per scene with film times, plan title/copy/captions, narration lines (`text`, `read`, `en`, lines without a caption marked), then the literals of the film's code (in a hand-written film: its captions and labels) |
@@ -56,7 +56,7 @@ Every film command takes the film id first (default `infotheory`); outputs go to
 | `just chapters <film>` | chapter timestamps for a video description (`MM:SS 中文 · English`, from scenes' `chapter` / `ch`; a hook before chapter 1 joins it at 00:00), checked against YouTube's rules (00:00 first, at least 3, each at least 10 s) → `out/<film>/chapters.txt` |
 | `just dev <film>` | preview at http://127.0.0.1:5174: opens paused, a reload (every edit) returns to the same moment of the same scene; `?style=<id>`, `?scene=<name>`, `?t=<s>`, `?loop=1` (key L: loop the scene) |
 | `just regress <film>` | pixel regression per style against this platform's baseline `regress/<style>.<os>-<arch>.json` (`--update` only after a person approved the change) |
-| `just export <film> [workers crf] [--noaudio] [--style id] [--res <px>] [--maxrate <Mbit/s>] [--for x]` | the video; `--res` = pixels on the short side (1440, 2160; 720 for a small preview), rendered at that scale, not upscaled, named `<film>[-<style>]-<res>p.mp4`; `--for x` caps the bitrate at 20 Mbit/s and warns past 140 s / 512 MB |
+| `just export <film> [workers crf] [--noaudio] [--style id] [--res <px>] [--maxrate <Mbit/s>] [--for x]` | the video; `--res` = pixels on the short side (1440, 2160; 720 for a small preview), rendered at that scale, not upscaled, named `<film>[-<style>]-<res>p.mp4`; `--for x` caps the bitrate at 20 Mbit/s and warns past 140 s / 512 MB; `--no-captions` renders the picture without captions (for a layout that sets them itself from `--timeline`'s `captions`) |
 | `just check`, `just check-imports`, `just test-validate`, `just test-export <film>` | type check, boundaries, tests |
 | `just verify <film> [--style id] [--res px] [--for x] [--file path] [--noaudio] [--json]` | the exported MP4 itself: it decodes, frames and size, every scene's middle frame against the current build, encoded loudness and true peak, the audio against its mix → `out/<film>/verify/` (`verify.json` with the file's sha256, `sheet.jpg`, `phone.jpg`) |
 | `just defects` | check the defect ledger `docs/defects.json` (every guard still in its file) and list the open defects |
@@ -143,7 +143,11 @@ Every film command takes the film id first (default `infotheory`); outputs go to
   command that rebuilds the frames (`just captures <film> [dir]`), or saying that the source is not on this machine.
   A failed import or recording leaves the previous asset and source as they were.
 - Narration: lines in `film-plan.json` for a plan film, otherwise `films/<film>/narration.json` (`id`, `scene`, `text` for the captions, `en`, `read` for how the
-  voice says numbers, versions, amounts, `pause`); `useNarration(script, lock)` in film.ts after `defineFilm`. Time a
+  voice says numbers, versions, amounts, `pause`; in `narration.json` also `take`: another sampling of the same reading;
+  0 or absent keeps the original seed). `read` may carry the voice model's markup (`[breath]`, `<strong>…</strong>`,
+  pinyin such as `[j][iào]` for one character); caption timing skips it. A voice's `voice.json` may set `mode:
+  "cross_lingual"` (prompt in another language; the `cosyvoice3` backend only) and `fade` (seconds, at most 0.1, faded
+  at both trimmed edges of every line); either enters a line's key only when set. `useNarration(script, lock)` in film.ts after `defineFilm`. Time a
   scene by its lines with `narratedScene({ name, kind, draw, lead, gap, tail, minDur })` or `demoScene({ ..., narration: {} })`
   (the footage is never cut short); the lines become the captions; `vo(id)` is a line's start on its scene's clock,
   the anchor for animations that land on a sentence. The lock records each line's speech spans (pauses measured from
