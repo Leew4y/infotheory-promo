@@ -87,8 +87,13 @@ descriptions and plays each in narration; they choose; never clone a real person
 - Voice: `just narrate <id>` (the first run on a machine needs `just tts-setup`: 2.3 GB on Apple silicon, about 10 GB
   with the PyTorch environment elsewhere; ask first unless the person already set the machine up for it). The FLACs
   are committed; `--resynth` changes timing. `just doctor` says whether the model is there.
-- Music: a `score.py` (see `films/infotheory/score.py`, `films/math-lessons/score.py`) rendered with `just music <id>`,
-  or `just mix <id> --music <file>` with a licensed track (record it in `assets.json`), or `--music none`.
+- Music: every film gets its own score (The-Walls, 2026-10-23): a `score.py` (see `films/infotheory/score.py`,
+  `films/math-lessons/score.py`) rendered with `just music <id>`. Check `docs/music-log.md` and choose a key, tempo and
+  instruments the last films did not use; give the person 2–3 versions to hear. Give the film's `score.py` a constant
+  `CHOSEN` and a `SCORE` variable read from the environment, defaulting to `CHOSEN`; for each version run
+  `SCORE=<v> just music <id>`, `just mix <id>` (over the voice when the film has one) and
+  `just export <id> 4 18 --res 720 --out <file>` for a small preview. Set `CHOSEN` to their pick and log it. A licensed
+  track instead: `just mix <id> --music <file>` (record it in `assets.json`); none: `--music none`.
 - Any other file under `films/<id>/assets/` goes into `films/<id>/assets.json` with source, licence and sha256.
 
 ## 3. Scenes
@@ -137,6 +142,12 @@ Check the facts against `just texts <id>` (`out/<id>/texts.md`): every displayed
 its scene and time, exactly as the sources hold them; it is also what to hand an outside fact-checker.
 
 ## 7. Export and hand over
+
+Covers and chapters: declare a portrait and a landscape cover with `cover({ name, size, draw, overlay })`
+(`engine/cover.ts`) in a module `films/<id>/main.ts` imports, and render them
+with `just covers <id>`; give scenes `chapter` / `ch` (in a plan: `chapter` / `title`) and run `just chapters <id>` for
+the description timestamps (YouTube: 00:00 first, at least three, each at least 10 s). Sources go on a last page in
+small print (the `sources` scene in `films/infotheory/scenes/finale.ts`).
 
 `just export <id>` (final: about 50 frames/s on an M5 Pro with 4 workers, about 9 on the Windows laptop of the plan;
 check that no other export runs — a timeout prints the load and other exports). `--res 2160` for a 4K master
