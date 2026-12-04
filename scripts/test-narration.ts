@@ -25,10 +25,13 @@
  *      must loop, a 30 s bed that must be cut): integrated loudness -16 ± 0.5 LUFS, true peak <= -1.5 dBTP, the master
  *      as long as the film, in every line's window the master >= 6 dB louder than the bed alone (outside every
  *      window), and no hole in the bed (every 0.5 s block away from the narration within 12 dB of the bed's level);
- *   4. export uses the final mix, and refuses it once the narration has moved (a lead changed, the mix not redone).
+ *   4. export uses the final mix; once the voice's fade or mode changed (lock not rewritten), export and the mix's
+ *      placements step refuse the old narration, and with the voice as it was the lock and mix are accepted again
+ *      (the fixture's voice is a copy of cosyvoice-zero-shot in voices/narration-fixture-<pid>/); export refuses the
+ *      mix once the narration has moved (a lead changed, the mix not redone).
  * Every fixture path is created exclusively first; only those are removed afterwards. Needs ffmpeg, uv.
  */
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import type { NarrationLock, NarrationScript } from '../engine/narration';
@@ -38,6 +41,7 @@ import { mediaDir } from './film-arg';
 const ROOT = path.resolve(import.meta.dir, '..');
 const ID = `narration-fixture-${process.pid}`;
 const FILM = path.join(ROOT, 'films', ID), WORK = path.join(ROOT, 'out', ID), DIST = path.join(ROOT, 'dist', ID), MEDIA = mediaDir(ID);
+const VOICE = path.join(ROOT, 'voices', ID);
 const owned: string[] = [];
 const run = (cmd: string[], env: Record<string, string> = {}) => {
   const p = Bun.spawnSync(cmd, { cwd: ROOT, env: { ...process.env, ...env }, stdout: 'pipe', stderr: 'pipe' });
@@ -54,7 +58,7 @@ const sha = (f: string) => createHash('sha256').update(readFileSync(f)).digest('
 const near = (a: number, b: number, e = 1e-6) => Math.abs(a - b) <= e;
 
 const SCRIPT: NarrationScript = {
-  voice: 'cosyvoice-zero-shot',
+  voice: ID,
   lines: [
     { id: 'ver', scene: 'intro', text: '版本 v2.1 发布', read: '版本 v二点一 发布' },
     { id: 'price', scene: 'intro', text: '价格 ¥1,299', read: '价格 一千二百九十九元', en: 'Price: 1,299 yuan' },
@@ -82,11 +86,13 @@ function rmsDb(x: Float32Array, sr: number, pick: (i: number) => boolean, a = 0,
 
 try {
   if (existsSync(FILM)) throw new Error(`films/${ID} exists already; not touching it`);
-  for (const p of [DIST, WORK, MEDIA]) {
+  for (const p of [DIST, WORK, MEDIA, VOICE]) {
     mkdirSync(path.dirname(p), { recursive: true });
     try { mkdirSync(p); } catch { throw new Error(`${p} exists already; not touching it`); }
     owned.push(p);
   }
+  // the fixture's own voice: a copy of cosyvoice-zero-shot (the same prompt and transcript, so the same keys)
+  for (const f of ['voice.json', 'prompt.wav']) copyFileSync(path.join(ROOT, 'voices', 'cosyvoice-zero-shot', f), path.join(VOICE, f));
   const r = run(['bun', 'scripts/new-film.ts', ID, '--style', 'nebula']);
   if (r.code === 0) owned.push(FILM);
   step('new-film', r);
@@ -252,6 +258,21 @@ narratedScene({ name: 'outro', kind: 'page', draw(lt) {
   // 4. export with the final mix; refused once the narration moved
   const ex = run(['bun', 'scripts/export.ts', '--film', ID, '--workers', '2', '--to', '2', '--out', mp4]);
   check(ex.code === 0 && /audio \S*master\.wav/.test(ex.out), 'export muxes the final mix', `export with the mix: ${ex.code} ${ex.err.trim()}`);
+  // a voice setting changed after the lock was written: narrate has not run, so the lock and the mix still hold the old
+  // audio; export and the mix's placements step refuse it. The voice as it was: both accepted, without narrate.
+  const voiceJson = path.join(VOICE, 'voice.json'), voice0 = readFileSync(voiceJson, 'utf8');
+  for (const [what, extra] of [['fade', { fade: 0.05 }], ['mode', { mode: 'cross_lingual' }]] as const) {
+    writeFileSync(voiceJson, JSON.stringify({ ...JSON.parse(voice0), ...extra }, null, 1));
+    const vx = run(['bun', 'scripts/export.ts', '--film', ID, '--workers', '1', '--to', '1', '--out', mp4]);
+    check(vx.code !== 0 && /narration is stale/.test(vx.err) && /all 5 lines/.test(vx.err) && /just narrate/.test(vx.err),
+      `export refuses the narration and its mix once the voice's ${what} changed (narrate not run)`, `voice ${what} changed: ${vx.code} ${vx.err.trim()}`);
+    const vn = run(['bun', 'scripts/export.ts', '--film', ID, '--narration', path.join(WORK, 'cues-stale.json')]);
+    check(vn.code !== 0 && /narration is stale/.test(vn.err) && !existsSync(path.join(WORK, 'cues-stale.json')),
+      `the mix's placements step refuses it too (${what})`, `placements with voice ${what} changed: ${vn.code} ${vn.err.trim()}`);
+  }
+  writeFileSync(voiceJson, voice0);
+  const vBack = run(['bun', 'scripts/export.ts', '--film', ID, '--workers', '1', '--to', '1', '--out', mp4]);
+  check(vBack.code === 0 && /audio \S*master\.wav/.test(vBack.out), 'the voice as it was: the lock and its mix are accepted again', `voice restored: ${vBack.code} ${vBack.err.trim()}`);
   writeFileSync(path.join(FILM, 'scenes', 'all.ts'), scenes(0.9));
   step('build moved', run(['bunx', 'vite', 'build'], { FILM: ID }));
   const st = run(['bun', 'scripts/export.ts', '--film', ID, '--workers', '1', '--to', '1', '--out', mp4]);

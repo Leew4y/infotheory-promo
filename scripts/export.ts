@@ -68,6 +68,7 @@ import { chromeArgs, findChrome, loadFilm, killTree, serveDist } from './chrome'
 import { mediaDir, requireFilm } from './film-arg';
 import { requireCaptureFrames } from './lib/captures';
 import { masterStale, placementsDigest } from './lib/master';
+import { narrationStale } from './lib/narration-key';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const argv = Bun.argv.slice(2);
@@ -392,6 +393,9 @@ try {
     if (placements.length && opt('audio') === undefined && AUDIO !== MASTER) fail(2, `the film has narration but no final mix (${path.relative(ROOT, MASTER)}): run just mix ${FILM}`);
     if (!existsSync(AUDIO)) fail(2, `audio ${AUDIO} not found: run \`just music ${FILM}\` (and \`just mix ${FILM}\`), or pass --noaudio for a silent export`);
     if (AUDIO === MASTER) {
+      // the lock's audio must still be the voice's as it is now (a changed voice setting is not in the lock until narrate)
+      const voice = narrationStale(FILM);
+      if (voice) fail(2, `the narration is stale (${voice}): run just narrate ${FILM}, then just mix ${FILM}`);
       const stale = masterStale(FILM, tl, placements);
       if (stale) fail(2, `the final mix ${path.relative(ROOT, MASTER)} is stale (${stale}): run just mix ${FILM}`);
     }
@@ -412,6 +416,9 @@ try {
       const file = path.resolve(ROOT, opt('narration', `out/${FILM}/narration.cues.json`)!);
       const { placements, unplaced } = await workers[0].evaluate(() => window.__narration());
       if (unplaced.length) fail(1, `narration lines placed in no scene: ${unplaced.join(', ')}`);
+      // just mix starts here: a mix of audio the voice no longer makes would only be refused at export
+      const voice = placements.length ? narrationStale(FILM) : null;
+      if (voice) fail(1, `the narration is stale (${voice}): run just narrate ${FILM} first`);
       mkdirSync(path.dirname(file), { recursive: true });
       writeFileSync(file, JSON.stringify({ film: FILM, frames: tl.frames, fps: tl.fps, bar: (4 * 60) / tl.bpm, duration: tl.duration, digest: placementsDigest(placements), placements }, null, 1));
       console.log(`wrote ${placements.length} narration placements to ${file}`);

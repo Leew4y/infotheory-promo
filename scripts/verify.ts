@@ -53,6 +53,7 @@ import { filmArg, mediaDir } from './film-arg';
 import { requireCaptureFrames } from './lib/captures';
 import { grid, phoneCell } from './lib/grid';
 import { masterPath, masterStale } from './lib/master';
+import { narrationStale } from './lib/narration-key';
 
 /** Largest allowed 16x16 block difference (see the header). */
 const PICTURE_LIMIT = 12;
@@ -257,6 +258,8 @@ try {
       report.reference = source;
       if (path.resolve(ROOT, source) === masterPath(FILM)) {
         const { placements } = await page.evaluate(() => window.__narration());
+        const voice = narrationStale(FILM);
+        if (voice) err('verify-audio-stale', where, `the narration is stale (${voice}): run just narrate ${FILM} and just mix ${FILM}, then export again`);
         const stale = masterStale(FILM, { frames: filmFrames, fps }, placements);
         if (stale) err('verify-audio-stale', where, `the final mix ${source} is stale (${stale}): run just mix ${FILM}, then export again`);
       }

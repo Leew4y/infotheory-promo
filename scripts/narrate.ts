@@ -4,7 +4,7 @@
  *   bun scripts/narrate.ts --film <film> [--backend cosyvoice3|cosyvoice3-mlx|fake] [--resynth <id,id,...>|all]     (just narrate)
  *
  * Reads film-plan.json's lines/voice when present, otherwise films/<film>/narration.json (NarrationScript), and voices/<voice>/voice.json
- * (prompt transcript, prompt file, source, licence). Each line is identified by a key: the hash of the adapter version,
+ * (prompt transcript, prompt file, source, licence). Each line is identified by a key (scripts/lib/narration-key.ts): the hash of the adapter version,
  * backend, model (with its pinned revision), the voice prompt's sha256 and transcript, the reading, speed and seed
  * (from the line id and its optional take: another take samples the same reading again). The caption text is not in
  * the key: changing only the text updates the lock, not the audio. A take > 0 is also written into the line's lock
@@ -40,6 +40,7 @@ import { LINE_ID, type LockLine, type NarrationLock, type NarrationScript } from
 import { FILM_ID, requireFilm } from './film-arg';
 import { readPlan } from './plan-check';
 import { planNarration } from '../engine/plan';
+import { MODEL_IDS, lineKey, lineSeed, readVoice, voiceOpts } from './lib/narration-key';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const argv = Bun.argv.slice(2);
@@ -58,16 +59,15 @@ export const narrationPaths = (film: string) => ({
   audio: (id: string) => path.join(ROOT, 'films', film, 'narration', `${id}.flac`),
 });
 
-/** The adapter's version (audio/tts.py ADAPTER_VERSION) and the models: id, pinned revision, files, where they go. */
-const ADAPTER_VERSION = 3;
+/** The models: id and pinned revision (scripts/lib/narration-key.ts, with the key), files, where they go. */
 const MODELS: Record<string, { model: string; dir?: string; marker?: string }> = {
-  fake: { model: 'fake-v1' },
+  fake: { model: MODEL_IDS.fake },
   cosyvoice3: {
-    model: 'FunAudioLLM/Fun-CosyVoice3-0.5B-2512@29e01c4e8d000f4bcd70751be16fa94bf3d85a18',
+    model: MODEL_IDS.cosyvoice3,
     dir: path.join(ROOT, '.cache', 'tts', 'models', 'Fun-CosyVoice3-0.5B'), marker: 'cosyvoice3.yaml',
   },
   'cosyvoice3-mlx': {
-    model: 'aufklarer/CosyVoice3-0.5B-MLX-bf16@9b210b2381280b3af1c631d474a250e3e46d7017',
+    model: MODEL_IDS['cosyvoice3-mlx'],
     dir: path.join(ROOT, '.cache', 'tts', 'models', 'CosyVoice3-0.5B-MLX-bf16'), marker: 'speech_tokenizer.safetensors',
   },
 };
@@ -163,17 +163,9 @@ try {
   const backend = o.backend ?? defaultBackend();
   const M = MODELS[backend] ?? usage(`--backend ${backend}: one of ${Object.keys(MODELS).join(', ')}`);
 
-  const voiceDir = path.join(ROOT, 'voices', script.voice);
-  // mode (optional): "cross_lingual" when the prompt's language is not the reading's (no transcript; text may be "";
-  // the cosyvoice3 backend only); fade (optional): seconds of raised-cosine fade at the trimmed edges of every line.
-  // Both enter a line's key only when set, so the keys of voices without them (and their films' locks) are unchanged.
-  const voice = readJson<{ text: string; file: string; language?: string; mode?: string; fade?: number }>(path.join(voiceDir, 'voice.json'), `voice "${script.voice}"`);
-  if (typeof voice.text !== 'string' || typeof voice.file !== 'string' || voice.file !== path.basename(voice.file)) fail(`voices/${script.voice}/voice.json: needs text and a plain file name`);
-  if (voice.mode !== undefined && voice.mode !== 'zero_shot' && voice.mode !== 'cross_lingual') fail(`voices/${script.voice}/voice.json: mode is "zero_shot" or "cross_lingual"`);
-  if (voice.fade !== undefined && !(typeof voice.fade === 'number' && voice.fade > 0 && voice.fade <= 0.1)) fail(`voices/${script.voice}/voice.json: fade is seconds in (0, 0.1]`);
-  const voiceOpts = { ...(voice.mode ? { mode: voice.mode } : {}), ...(voice.fade ? { fade: voice.fade } : {}) };
-  const voiceWav = path.join(voiceDir, voice.file);
-  const voiceSha = sha256(readFileSync(voiceWav));
+  // the voice's prompt, transcript and settings (language, mode, fade); export, mix and verify check the lock's keys
+  // against the same (scripts/lib/narration-key.ts)
+  const { voice, wav: voiceWav, sha: voiceSha } = readVoice(script.voice);
 
   const all = o.resynth === 'all';
   const resynth = new Set(all ? script.lines.map((l) => l.id) : (o.resynth ?? '').split(',').filter(Boolean));
@@ -181,15 +173,12 @@ try {
 
   const lines: Record<string, LockLine> = {};
   const todo: { id: string; read: string; seed: number; key: string }[] = [];
-  const keyOf = (b: string, read: string, seed: number) =>
-    sha256(JSON.stringify({ adapter: ADAPTER_VERSION, backend: b, model: MODELS[b]?.model ?? b, voice: voiceSha, prompt: voice.text, read, speed: 1, seed,
-      // only a non-default language is part of the key, so the keys of every line made before it existed stay the same
-      ...(voice.language && voice.language !== 'chinese' ? { language: voice.language } : {}), ...voiceOpts }));
+  const keyOf = (b: string, read: string, seed: number) => lineKey(b, voice, voiceSha, read, seed);
   for (const l of script.lines) {
     const read = l.read ?? l.text;
     // take 0 keeps the original seed (existing locks stay valid); another take samples the same reading again
     if (l.take !== undefined && !(Number.isInteger(l.take) && l.take >= 0)) fail(`line "${l.id}": take must be a whole number >= 0`);
-    const seed = parseInt(sha256(`${FILM}/${l.id}${l.take ? `#${l.take}` : ''}`).slice(0, 8), 16);
+    const seed = lineSeed(FILM, l.id, l.take);
     const e = old?.lines[l.id];
     // an existing line is checked against the backend that made it (older locks name one backend for all lines)
     const made = e?.backend ?? old?.backend ?? backend;
@@ -213,7 +202,7 @@ try {
       mkdirSync(work, { recursive: true });
       const job = path.join(work, 'job.json');
       writeFileSync(job, JSON.stringify({
-        backend, model_dir: M.dir ?? '', src_dir: COSYVOICE_SRC, voice: { wav: voiceWav, text: voice.text, language: voice.language ?? 'chinese', ...voiceOpts },
+        backend, model_dir: M.dir ?? '', src_dir: COSYVOICE_SRC, voice: { wav: voiceWav, text: voice.text, language: voice.language ?? 'chinese', ...voiceOpts(voice) },
         lines: todo.map((t) => ({ id: t.id, read: t.read, seed: t.seed, out: path.join(work, `${t.id}.wav`) })),
       }, null, 1));
       console.log(`synthesizing ${todo.length} line(s) with ${backend}...`);

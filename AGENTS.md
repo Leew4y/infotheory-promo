@@ -68,7 +68,7 @@ Every film command takes the film id first (default `infotheory`); outputs go to
 | `just test`, `just test-capture`, `just bench-capture` | unit tests; capture end-to-end cases; capture throughput and memory |
 | `just narrate <film> [--resynth ids\|all]` | synthesize plan lines (otherwise `narration.json`) into `films/<film>/narration/<id>.flac` and the lock (`narration.lock.json`); both committed |
 | `just hear <film> [--download]` | transcribe the committed narration (local, Apple silicon) and compare it with each line's `read`: `out/<film>/hear.md` lists what to listen to; a person judges, exit 1 only for a line that is clearly not its audio or has none. The first run needs `--download` (the recognition model, about 680 MB, into `.cache/asr/`): ask the person first |
-| `just mix <film> [--music file\|none]` | final mix: music ducked under the narration, mastered to −16 LUFS → `out/<film>/master.wav` (the export uses it and refuses a stale one) |
+| `just mix <film> [--music file\|none]` | final mix: music ducked under the narration, mastered to −16 LUFS → `out/<film>/master.wav` (the export uses it and refuses a stale one, or one made from narration the voice no longer makes) |
 | `just tts-setup`, `just test-narration` | local TTS into `.cache/tts/`: on Apple silicon the `speech` tool and Fun-CosyVoice3-0.5B in MLX (2.3 GB, pinned, backend `cosyvoice3-mlx`), elsewhere the PyTorch model (5.4 GB, backend `cosyvoice3`); narration end-to-end cases on the fake voice |
 | `just voice-design <voice> --describe "A=<text>" [...]` / `--pick A` | Apple silicon: design voice prompts from descriptions (Qwen3-TTS VoiceDesign, pinned), check them (transcribed back, pitch), audition each read by CosyVoice3 (`out/voice-design/<voice>/*-sample.mp3`), keep one as `voices/<voice>/` with its provenance |
 | `just doctor`, `just mac-setup` | what this machine has and the command for each gap (read-only); macOS from scratch (`Brewfile`, setup, tts-setup, doctor) |
@@ -147,7 +147,10 @@ Every film command takes the film id first (default `infotheory`); outputs go to
   0 or absent keeps the original seed). `read` may carry the voice model's markup (`[breath]`, `<strong>…</strong>`,
   pinyin such as `[j][iào]` for one character); caption timing skips it. A voice's `voice.json` may set `mode:
   "cross_lingual"` (prompt in another language; the `cosyvoice3` backend only) and `fade` (seconds, at most 0.1, faded
-  at both trimmed edges of every line); either enters a line's key only when set. `useNarration(script, lock)` in film.ts after `defineFilm`. Time a
+  at both trimmed edges of every line); either enters a line's key only when set. The page cannot see the voice, so
+  export, the mix's placements step and verify recompute every lock line's key (`scripts/lib/narration-key.ts`) and
+  refuse a lock made with another prompt, transcript, language, mode or fade until `just narrate` has made the lines
+  again. `useNarration(script, lock)` in film.ts after `defineFilm`. Time a
   scene by its lines with `narratedScene({ name, kind, draw, lead, gap, tail, minDur })` or `demoScene({ ..., narration: {} })`
   (the footage is never cut short); the lines become the captions; `vo(id)` is a line's start on its scene's clock,
   the anchor for animations that land on a sentence. The lock records each line's speech spans (pauses measured from
