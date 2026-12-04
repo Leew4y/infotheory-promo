@@ -18,6 +18,10 @@
  *   frame out of range, repeated, already written or not a JPEG is refused and fails the job. --transport dataurl
  *   uses the older path (the data URL returned over the DevTools protocol), for comparison.
  *                         [--audio out/<id>/music.wav | --noaudio] [--deadline <seconds>]
+ *     --no-captions: the picture without captions (?captions=0), for a layout that sets them itself (a vertical cut
+ *     from timeline.json's captions); written to out/<id>/<id>[-<style>][-<res>p][-x]-nocaptions[-draft].mp4 unless
+ *     --out, so it never replaces the captioned export (verify it with verify.ts --no-captions); shots go to
+ *     out/<id>/shots[-<style>]-nocaptions.
  *   bun scripts/export.ts --film <id> --shots 5,20.5,60 [--dir out/<id>/shots]  write single frames (JPEG) for checking
  *   bun scripts/export.ts --film <id> --cues [films/<id>/cues.json]          dump the sound-effect cue sheet for the score
  *   bun scripts/export.ts --film <id> --timeline [films/<id>/timeline.json]  dump the resolved timeline (scene frames / seconds)
@@ -64,6 +68,7 @@ import { chromeArgs, findChrome, loadFilm, killTree, serveDist } from './chrome'
 import { mediaDir, requireFilm } from './film-arg';
 import { requireCaptureFrames } from './lib/captures';
 import { masterStale, placementsDigest } from './lib/master';
+import { narrationStale } from './lib/narration-key';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const argv = Bun.argv.slice(2);
@@ -106,7 +111,8 @@ const FOR = opt('for');
 if (FOR !== undefined && FOR !== 'x') { console.error(`--for ${FOR}: x is the only preset (or give --maxrate)`); process.exit(2); }
 const MAXRATE = opt('maxrate') ?? (FOR === 'x' ? '20' : undefined);
 if (MAXRATE !== undefined && !(Number(MAXRATE) > 0)) { console.error(`--maxrate ${MAXRATE}: Mbit/s, a positive number`); process.exit(2); }
-const OUT = path.resolve(ROOT, opt('out', `out/${FILM}/${FILM}${STYLE ? `-${STYLE}` : ''}${RES ? `-${RES}p` : ''}${FOR ? `-${FOR}` : ''}${DRAFT ? '-draft' : ''}.mp4`)!);
+const NO_CAPTIONS = flag('no-captions');
+const OUT = path.resolve(ROOT, opt('out', `out/${FILM}/${FILM}${STYLE ? `-${STYLE}` : ''}${RES ? `-${RES}p` : ''}${FOR ? `-${FOR}` : ''}${NO_CAPTIONS ? '-nocaptions' : ''}${DRAFT ? '-draft' : ''}.mp4`)!);
 // the audio: --audio, else the final mix out/<film>/master.wav (music + narration, audio/mix.py) when there is one, else
 // the score's loudness-normalized master out/<film>/music.wav (the MP3s are only for the preview player). A final mix
 // must still match what it was made from (master.json: the music, the narration lock, the placements), checked below.
@@ -336,7 +342,8 @@ async function launch(id: number, chrome: string, url: string, fps: () => number
   const page = await browser.newPage();
   page.on('pageerror', (e: unknown) => console.error(`worker ${id} page error:`, e instanceof Error ? e.message : String(e)));
   page.on('console', (m) => { if (m.type() === 'error') console.error(`worker ${id} console.error:`, m.text()); });
-  await loadFilm(page, url, FILM, STYLE ?? '', 60_000, RES && !SINGLE ? `res=${RES}` : '');
+  const query = [RES && !SINGLE ? `res=${RES}` : '', NO_CAPTIONS ? 'captions=0' : ''].filter(Boolean).join('&');
+  await loadFilm(page, url, FILM, STYLE ?? '', 60_000, query);
   const frame = async (t: number): Promise<Buffer> => {
     const durl: string = await page.evaluate((t, f, k) => window.__frame(t, f, k), t, fps(), DRAFT ? 1 : 3);
     return Buffer.from(durl.slice(durl.indexOf(',') + 1), 'base64');
@@ -386,6 +393,9 @@ try {
     if (placements.length && opt('audio') === undefined && AUDIO !== MASTER) fail(2, `the film has narration but no final mix (${path.relative(ROOT, MASTER)}): run just mix ${FILM}`);
     if (!existsSync(AUDIO)) fail(2, `audio ${AUDIO} not found: run \`just music ${FILM}\` (and \`just mix ${FILM}\`), or pass --noaudio for a silent export`);
     if (AUDIO === MASTER) {
+      // the lock's audio must still be the voice's as it is now (a changed voice setting is not in the lock until narrate)
+      const voice = narrationStale(FILM);
+      if (voice) fail(2, `the narration is stale (${voice}): run just narrate ${FILM}, then just mix ${FILM}`);
       const stale = masterStale(FILM, tl, placements);
       if (stale) fail(2, `the final mix ${path.relative(ROOT, MASTER)} is stale (${stale}): run just mix ${FILM}`);
     }
@@ -406,6 +416,9 @@ try {
       const file = path.resolve(ROOT, opt('narration', `out/${FILM}/narration.cues.json`)!);
       const { placements, unplaced } = await workers[0].evaluate(() => window.__narration());
       if (unplaced.length) fail(1, `narration lines placed in no scene: ${unplaced.join(', ')}`);
+      // just mix starts here: a mix of audio the voice no longer makes would only be refused at export
+      const voice = placements.length ? narrationStale(FILM) : null;
+      if (voice) fail(1, `the narration is stale (${voice}): run just narrate ${FILM} first`);
       mkdirSync(path.dirname(file), { recursive: true });
       writeFileSync(file, JSON.stringify({ film: FILM, frames: tl.frames, fps: tl.fps, bar: (4 * 60) / tl.bpm, duration: tl.duration, digest: placementsDigest(placements), placements }, null, 1));
       console.log(`wrote ${placements.length} narration placements to ${file}`);
@@ -418,7 +431,7 @@ try {
       console.log(`wrote ${cues.length} cues to ${file}`);
     }
   } else if (flag('shots')) {
-    const dir = path.resolve(ROOT, opt('dir', `out/${FILM}/shots${STYLE ? `-${STYLE}` : ''}`)!);
+    const dir = path.resolve(ROOT, opt('dir', `out/${FILM}/shots${STYLE ? `-${STYLE}` : ''}${NO_CAPTIONS ? '-nocaptions' : ''}`)!);
     mkdirSync(dir, { recursive: true });
     for (const t of opt('shots', '0')!.split(',').map(Number)) {
       const f = path.join(dir, `t${t.toFixed(2).padStart(7, '0')}.jpg`);

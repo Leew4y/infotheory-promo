@@ -2,7 +2,7 @@
 import { expect, test } from 'bun:test';
 import { defineFilm, FRAMES } from '../engine/film';
 import { scene } from '../engine/scene';
-import { narratedScene, narrationReport, captionWidth, placeNarration, readingSplits, sentences, sentenceSubs, splitCaption, spokenLength, syncSubs, useNarration, vo, type NarrationLock, type NarrationScript } from '../engine/narration';
+import { checkNarrationLock, narratedScene, narrationReport, captionWidth, placeNarration, plainReading, readingSplits, sentences, sentenceSubs, splitCaption, spokenLength, syncSubs, useNarration, vo, type NarrationLock, type NarrationScript } from '../engine/narration';
 
 defineFilm({ id: 'narration-test', fps: 30, bpm: 80, chapters: 1 });
 const script: NarrationScript = {
@@ -26,6 +26,20 @@ test('a stale or foreign lock is refused', () => {
   expect(() => useNarration(script, { ...lock, lines: { ...lock.lines, b: entry('旧的', 2) } })).toThrow(/changed/);
   expect(() => useNarration(script, { ...lock, lines: { ...lock.lines, a: entry('版本 v2.1', 1) } })).toThrow(/changed/); // reading changed
   expect(() => useNarration(script, { ...lock, lines: { ...lock.lines, c: entry('两秒的旁白', 0) } })).toThrow(/duration/);
+});
+
+test('a lock made from another take is refused; absent and 0 are the same take', () => {
+  const withTake = (take: number | undefined) => ({ ...script, lines: script.lines.map((l) => (l.id === 'b' ? { ...l, take } : l)) });
+  const lockTake = (take: number) => ({ ...lock, lines: { ...lock.lines, b: { ...entry('第二句', 2), take } } });
+  // only the take changed (text and reading as in the lock): the old audio is another sample, refused
+  expect(() => checkNarrationLock(withTake(1), lock, 'narration-test')).toThrow(/take 0, the script asks for take 1/);
+  expect(() => checkNarrationLock(withTake(undefined), lockTake(2), 'narration-test')).toThrow(/take 2, the script asks for take 0/);
+  expect(() => checkNarrationLock(withTake(1), lockTake(2), 'narration-test')).toThrow(/take 2, the script asks for take 1/);
+  expect(() => checkNarrationLock(withTake(1.5), lockTake(1), 'narration-test')).toThrow(/whole number/);
+  // absent and 0 on either side are the same take, so locks made before takes existed stay valid
+  expect(() => checkNarrationLock(withTake(0), lock, 'narration-test')).not.toThrow();
+  expect(() => checkNarrationLock(withTake(undefined), lockTake(0), 'narration-test')).not.toThrow();
+  expect(() => checkNarrationLock(withTake(3), lockTake(3), 'narration-test')).not.toThrow();
 });
 
 test('a scene lasts lead + lines + gaps + tail, rounded up to whole frames; lines are captions', () => {
@@ -91,6 +105,31 @@ test('caption boundaries are found in the reading: numbers written out, Latin wo
   expect(readingSplits(['要紧的是独立'], '公布不等于检验要紧的是独立')![0]).toBeCloseTo(7 / 13, 9);
   expect(readingSplits(['7 月，一份', '报告'], '七月，一份报告')![0]).toBe(0); // opens with a number read out
   expect(readingSplits(['不在', '这句话里'], '完全不同')).toBeNull();
+  // repeated characters: a boundary is given only where every way of finding the captions agrees
+  expect(readingSplits(['好的', '好的'], '好的好的')).toEqual([0, 2 / 4]);
+  expect(readingSplits(['好的'], '好的好的')).toBeNull(); // an uncaptioned 好的 before or after it
+  expect(readingSplits(['是'], '是不是')).toBeNull();
+  expect(readingSplits(['不是'], '是不是')).toEqual([1 / 3]); // the only 不 fixes it
+  expect(readingSplits(['一个', '一个'], '一个一个')).toEqual([0, 2 / 4]);
+  // an uncaptioned prefix that repeats a caption's character elsewhere in the reading
+  expect(readingSplits(['说的是'], '他说的是')).toEqual([1 / 4]);
+  expect(readingSplits(['第一', '天'], '第一天第一')).toEqual([0, 2 / 5]);
+});
+
+test('voice markup in the reading: tags say nothing, a pinyin syllable says one character of the text', () => {
+  // 可这样的秒 (5) | 要观测一年以上才校得准 (11): [breath] and <strong> carry no weight, [j][iào] stands for 校
+  const r = readingSplits(['可这样的秒，', '要观测一年以上，才校得准。'], '[breath]可这样的秒，要观测<strong>一年以上</strong>，才[j][iào]得准。')!;
+  expect(r[0]).toBe(0);
+  expect(r[1]).toBeCloseTo(5 / 16, 9);
+  expect(plainReading('[breath]这[zh][ī]钟，偏[ch][ā]，[è]')).toBe('这囗钟，偏囗，囗');
+  // an uncaptioned pinyin prefix: 校 is found as itself, not at the slot before it (Develata's case: was [0, 1/3])
+  expect(readingSplits(['校', '准'], '[m][ā]校准')).toEqual([1 / 3, 2 / 3]);
+  // a slot is used where the character itself is not in the reading
+  expect(readingSplits(['长高', '一倍'], '[zh][ǎng]高一倍')).toEqual([0, 2 / 4]);
+  expect(readingSplits(['准', '准'], '[zh][ǔn]准准')).toEqual([1 / 3, 2 / 3]);
+  // two slots, one caption character: either could be it, so no boundary is given
+  expect(readingSplits(['校'], '[j][iào][j][iào]')).toBeNull();
+  expect(readingSplits(['你', '好'], '[n][ǐ][n][ǐ]好')).toBeNull();
 });
 
 test('captions split into phrases: one sentence each, balanced, cut only at punctuation or spaces (PR #9 review)', () => {

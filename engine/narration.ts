@@ -5,7 +5,7 @@
  * shown in the captions), an optional English line for the captions and an optional reading for the voice (numbers,
  * versions, amounts written out as they are to be said). scripts/narrate.ts synthesizes each line into
  * films/<film>/narration/<id>.flac (committed: synthesis samples, so a line cannot be made again identically) and
- * writes the lock films/<film>/narration.lock.json: per line the text and reading it was made from, the audio's
+ * writes the lock films/<film>/narration.lock.json: per line the text, reading and take it was made from, the audio's
  * duration (speech only: silence trimmed) and sha256. The timeline depends only on the lock.
  *
  * Timing (Develata's decision, 2026-10-09: sentence level, no word alignment): a narrated scene lasts lead + its
@@ -28,6 +28,11 @@ export interface NarrationLine {
   read?: string;
   /** Seconds after this line before the next one (default: the scene's gap). */
   pause?: number;
+  /**
+   * Which synthesis take (default 0). The voice samples, so another take of the same reading has other pauses and
+   * intonation; a take > 0 seeds synthesis with `<film>/<id>#<take>` instead of `<film>/<id>` (scripts/narrate.ts).
+   */
+  take?: number;
 }
 export interface NarrationScript { voice: string; lines: NarrationLine[] }
 export interface LockLine {
@@ -36,6 +41,8 @@ export interface LockLine {
   backend?: string;
   /** The speech between pauses, seconds from the line's start (scripts/narrate.ts); captions follow it. */
   spans?: [number, number][];
+  /** The take the audio was made from; written only when > 0, so absent means 0 (and older locks stay valid). */
+  take?: number;
 }
 export interface NarrationLock { film: string; backend: string; model: string; voice: string; lines: Record<string, LockLine> }
 /** Where a line plays: film seconds. */
@@ -50,8 +57,8 @@ const starts = new Map<string, number>();
 
 /**
  * Install the film's narration (in film.ts, after defineFilm, before the scenes). The lock must be the film's and the
- * script's voice, and hold every line, made from the same text and reading, with a positive duration; otherwise the
- * film refuses to load (run just narrate <film>).
+ * script's voice, and hold every line, made from the same text, reading and take (absent and 0 are the same take), with
+ * a positive duration; otherwise the film refuses to load (run just narrate <film>).
  */
 export function checkNarrationLock(s: NarrationScript, l: NarrationLock, f: string): void {
   if (!l || !l.lines || typeof l.lines !== 'object') throw new Error('narration: malformed lock (run just narrate)');
@@ -65,6 +72,8 @@ export function checkNarrationLock(s: NarrationScript, l: NarrationLock, f: stri
     const e = l.lines[line.id];
     if (!e) throw new Error(`narration: line "${line.id}" has no audio in the lock (run just narrate)`);
     if (e.text !== line.text || e.read !== (line.read ?? line.text)) throw new Error(`narration: line "${line.id}" changed since it was synthesized (run just narrate)`);
+    if (line.take !== undefined && !(Number.isInteger(line.take) && line.take >= 0)) throw new Error(`narration: line "${line.id}": take must be a whole number >= 0`);
+    if ((e.take ?? 0) !== (line.take ?? 0)) throw new Error(`narration: line "${line.id}" was synthesized as take ${e.take ?? 0}, the script asks for take ${line.take ?? 0} (run just narrate)`);
     if (!(Number.isFinite(e.duration) && e.duration > 0)) throw new Error(`narration: line "${line.id}" has duration ${e.duration} in the lock`);
     if (line.pause !== undefined && !(Number.isFinite(line.pause) && line.pause >= 0)) throw new Error(`narration: line "${line.id}": pause must be >= 0`);
   }
@@ -278,6 +287,15 @@ export function placeNarration(s: SceneDef, at: Record<string, number>): SceneDe
 
 /** Caption or line text reduced to what is said: letters, digits, CJK. */
 const bare = (s: string): string => (s.match(/[\p{L}\p{N}]/gu) ?? []).join('');
+/** CosyVoice3 markup a reading may carry (Fun-CosyVoice3: tokenizer special tokens): control tags such as [breath]
+ *  and <strong>…</strong>, which say nothing, and pinyin syllables such as [j][iào] or [è] (pronunciation
+ *  inpainting), each of which says one character of the text. */
+const VOICE_TAG = /<\/?[a-z]+>|\[(?:breath|quick_breath|noise|laughter|cough|clucking|accent|hissing|sigh|vocalized-noise|lipsmack|mn)\]/g;
+const PINYIN = /(?:\[(?:zh|ch|sh|[bpmfdtnlgkhjqxrzcsyw])\])?\[[a-zāáǎàēéěèīíǐìōóǒòūúǔùüǖǘǚǜ]+\]/g;
+/** The character a pinyin syllable leaves in a plain reading: any CJK character of the text matches it. */
+export const PINYIN_SLOT = '囗';
+/** A reading with its voice markup taken out: tags removed, each pinyin syllable one PINYIN_SLOT. */
+export const plainReading = (read: string): string => read.replace(VOICE_TAG, '').replace(PINYIN, PINYIN_SLOT);
 /** Seconds a line's last caption stays after its speech ends (unless the next line or caption starts sooner). */
 export const CAPTION_HOLD = 0.5;
 /** How far a phrase boundary may move to reach a pause: this, or 15 % of the line, whichever is longer. */
@@ -294,36 +312,67 @@ const weight = (c: string): number => (/[A-Za-z]/.test(c) ? 0.25 : 1);
  * line: words shown only as display text are spoken without a caption): the captions' letters and
  * CJK characters (not digits: the reading writes numbers out) are found in order in the reading; a boundary is the
  * end of the previous caption's last character, or, when that caption ends in digits (read out after it), the start
- * of this caption's first character; the first caption starts at its first character. Null when a caption's characters are not in the reading in order.
+ * of this caption's first character; the first caption starts at its first character.
+ *
+ * A pinyin syllable in the reading (PINYIN_SLOT) stands for one CJK character the reading does not name, so it can
+ * match any of them; and a reading may say more than its captions (an uncaptioned prefix, a number read out), so a
+ * repeated character can be found in more than one place. Of all the ways to find every caption character in order,
+ * those that match the most characters exactly (not at a slot) are kept; if they do not all give the same boundaries,
+ * the boundaries are ambiguous. Null when a caption's characters are not in the reading in order, or ambiguous (the
+ * caller then times the captions by their spoken length).
  */
 export function readingSplits(captions: string[], read: string): number[] | null {
-  const r = [...bare(read)];
+  const r = [...bare(plainReading(read))];
   const cum = [0];
   for (const c of r) cum.push(cum[cum.length - 1] + weight(c));
   const total = cum[r.length] || 1;
-  let at = 0;
-  const firsts: number[] = [], lasts: number[] = [];
-  for (const cap of captions) {
-    const cs = [...bare(cap)].filter((c) => !/\p{N}/u.test(c)); // digits: the reading writes numbers out
-    let first = -1;
-    for (const c of cs) {
-      const k = r.indexOf(c, at);
-      if (k < 0) return null;
-      if (first < 0) first = k;
-      at = k + 1;
-    }
-    firsts.push(first < 0 ? at : first);
-    lasts.push(at);
+  const caps = captions.map((cap) => [...bare(cap)].filter((c) => !/\p{N}/u.test(c))); // digits: the reading writes numbers out
+  const cs = caps.flat();
+  const n = cs.length, m = r.length, NO = -Infinity;
+  // caption character i found at reading character k: 1 the same character, 0 a pinyin slot for a CJK one, NO otherwise
+  const gain = (i: number, k: number): number => (r[k] === cs[i] ? 1 : r[k] === PINYIN_SLOT && /[㐀-鿿]/.test(cs[i]) ? 0 : NO);
+  // after[i][k]: the most exact matches finding cs[i..] in r[k..]; before[i][k]: finding cs[..i) in r[..k)
+  const after = Array.from({ length: n + 1 }, (_, i) => new Array<number>(m + 1).fill(i === n ? 0 : NO));
+  for (let i = n - 1; i >= 0; i--) for (let k = m - 1; k >= 0; k--) after[i][k] = Math.max(after[i][k + 1], gain(i, k) + after[i + 1][k + 1]);
+  const before = Array.from({ length: n + 1 }, (_, i) => new Array<number>(m + 1).fill(i === 0 ? 0 : NO));
+  for (let i = 1; i <= n; i++) for (let k = 1; k <= m; k++) before[i][k] = Math.max(before[i][k - 1], gain(i - 1, k - 1) + before[i - 1][k - 1]);
+  const best = after[0][0];
+  if (best === NO) return null;
+  // the best placements are closed under taking the earlier (or later) of two at every character, so the earliest and
+  // the latest best placement bound them all: where these two agree, every best placement agrees
+  const early: number[] = [], late = new Array<number>(n);
+  for (let i = 0, k = 0, need = best; i < n; i++, k++) {
+    while (gain(i, k) + after[i + 1][k + 1] !== need) k++;
+    early.push(k);
+    need -= gain(i, k);
+  }
+  for (let i = n - 1, k = m - 1, need = best; i >= 0; i--, k--) {
+    while (gain(i, k) + before[i][k] !== need) k--;
+    late[i] = k;
+    need -= gain(i, k);
   }
   const tail = (x: string) => bare(x).match(/\p{N}+$/u)?.[0].length ?? 0, head = (x: string) => bare(x).match(/^\p{N}+/u)?.[0].length ?? 0;
-  return captions.map((_, k) => {
-    if (k === 0) return head(captions[0]) ? 0 : cum[firsts[0]] / total; // leading digits are read first
-    // digits are read out between the previous caption's last letter and this one's first: shared by digit count
-    const dp = tail(captions[k - 1]), dn = head(captions[k]);
-    const at = dp + dn ? lasts[k - 1] + ((firsts[k] - lasts[k - 1]) * dp) / (dp + dn) : lasts[k - 1];
-    const lo = Math.floor(at), frac = at - lo;
-    return (cum[lo] + (lo < r.length ? frac * weight(r[lo]) : 0)) / total;
-  });
+  const splits = (pos: number[]): number[] => {
+    const firsts: number[] = [], lasts: number[] = [];
+    let at = 0, j = 0;
+    for (const c of caps) {
+      const first = c.length ? pos[j] : at;
+      if (c.length) at = pos[j + c.length - 1] + 1;
+      j += c.length;
+      firsts.push(first);
+      lasts.push(at);
+    }
+    return captions.map((_, k) => {
+      if (k === 0) return head(captions[0]) ? 0 : cum[firsts[0]] / total; // leading digits are read first
+      // digits are read out between the previous caption's last letter and this one's first: shared by digit count
+      const dp = tail(captions[k - 1]), dn = head(captions[k]);
+      const at = dp + dn ? lasts[k - 1] + ((firsts[k] - lasts[k - 1]) * dp) / (dp + dn) : lasts[k - 1];
+      const lo = Math.floor(at), frac = at - lo;
+      return (cum[lo] + (lo < r.length ? frac * weight(r[lo]) : 0)) / total;
+    });
+  };
+  const a = splits(early), b = splits(late);
+  return a.every((x, k) => Math.abs(x - b[k]) < 1e-9) ? a : null;
 }
 
 /**

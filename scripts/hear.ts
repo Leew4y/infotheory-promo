@@ -7,7 +7,10 @@
  * (Apple silicon: brew install speech; Qwen3-ASR 0.6B, about 680 MB on the first run, into .cache/asr/; the first run
  * needs --download, so the model is fetched only after the person agreed to it) on
  * films/<id>/narration/<id>.flac, and compares with each line's `read` in the lock after dropping what the ear cannot
- * tell apart (punctuation, digits against Chinese numerals, 他/她/它, 的/得/地).
+ * tell apart (punctuation, digits against Chinese numerals, 他/她/它, 的/得/地) and the voice's markup (a control tag
+ * such as [breath] counts as nothing; a pinyin syllable such as [zh][ǎng] matches any one Chinese character, so a
+ * misread character there is not caught). The transcription language is chosen from the readings with the markup
+ * taken out.
  *
  * It gives evidence, and a person judges. A recogniser also makes mistakes, and writes a name its own way (Clay as 克莱),
  * so most lines reported as differing are fine: listen to those it names. Writes out/<id>/hear.md (the lines that differ,
@@ -21,7 +24,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { requireFilm } from './film-arg';
-import { compareLines, parseTranscripts, WRONG_BELOW } from './lib/hear';
+import { compareLines, languageOf, parseTranscripts, WRONG_BELOW } from './lib/hear';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const FILM = requireFilm(Bun.argv.slice(2));
@@ -38,8 +41,7 @@ if (!existsSync(CACHE)) {
   if (!Bun.argv.includes('--download')) stop('first run: the speech tool would download its recognition model (Qwen3-ASR 0.6B, about 680 MB) into .cache/asr/; run again with --download once the person agreed to it');
   console.log('first run: the speech tool downloads its model (about 680 MB) into .cache/asr/');
 }
-const said = ids.map((id) => lines[id].read ?? lines[id].text).join('');
-const language = (said.match(/\p{Script=Han}/gu)?.length ?? 0) * 2 >= said.length ? 'chinese' : 'english';
+const language = languageOf(ids.map((id) => lines[id].read ?? lines[id].text));
 const p = Bun.spawn(['speech', 'transcribe-batch', AUDIO, '--language', language, '--extensions', 'flac', '--jsonl'], {
   stdout: 'pipe', stderr: 'pipe', env: { ...process.env, QWEN3_ASR_CACHE_DIR: CACHE },
 });

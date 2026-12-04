@@ -1,10 +1,12 @@
 /**
  * Checks of the delivered file itself: what `just export` wrote, measured from the MP4 and not from what went into it.
  *
- *   just build <id> && bun scripts/verify.ts --film <id> [--style <id>] [--res <px>] [--for x] [--file <video>] [--audio <file>]
- *                                            [--noaudio] [--out out/<id>/verify] [--dist dist/<id>] [--json]
+ *   just build <id> && bun scripts/verify.ts --film <id> [--style <id>] [--res <px>] [--for x] [--no-captions] [--file <video>]
+ *                                            [--audio <file>] [--noaudio] [--out out/<id>/verify] [--dist dist/<id>] [--json]
  *
- * The file defaults to the export's own name for these options (out/<id>/<id>[-<style>][-<res>p][-x].mp4). Export checks
+ * The file defaults to the export's own name for these options (out/<id>/<id>[-<style>][-<res>p][-x][-nocaptions].mp4).
+ * --no-captions checks an export made with --no-captions: the reference frames are rendered without captions too, and
+ * the record goes to out/<id>/verify-nocaptions unless --out; verify.json says which (captions: true / false). Export checks
  * its output before publishing it (frame count, durations, colour tags); this runs afterwards and asks another
  * question: is this file the film as it is now, and does it still measure right after encoding? It keeps a render
  * whatever it finds, so it can be run on any file at any time.
@@ -51,6 +53,7 @@ import { filmArg, mediaDir } from './film-arg';
 import { requireCaptureFrames } from './lib/captures';
 import { grid, phoneCell } from './lib/grid';
 import { masterPath, masterStale } from './lib/master';
+import { narrationStale } from './lib/narration-key';
 
 /** Largest allowed 16x16 block difference (see the header). */
 const PICTURE_LIMIT = 12;
@@ -63,7 +66,7 @@ const LOUDNESS = -16, LOUDNESS_TOL = 1, MAX_TRUE_PEAK = -1;
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const argv = Bun.argv.slice(2);
-const VALUED = ['film', 'style', 'res', 'for', 'file', 'audio', 'out', 'dist'], FLAGS = ['noaudio', 'json'];
+const VALUED = ['film', 'style', 'res', 'for', 'file', 'audio', 'out', 'dist'], FLAGS = ['noaudio', 'no-captions', 'json'];
 const JSON_OUT = argv.includes('--json');
 type Diag = { level: 'error' | 'warning'; code: string; path: string; message: string };
 const diags: Diag[] = [];
@@ -85,10 +88,12 @@ const filmR = filmArg(argv);
 if (filmR.error !== undefined) stop('usage', filmR.error);
 const FILM = filmR.film!;
 const STYLE = opt('style') ?? '', RES = opt('res'), FOR = opt('for'), NOAUDIO = argv.includes('--noaudio');
+/** The export was made with --no-captions: render the reference frames the same way. */
+const NO_CAPTIONS = argv.includes('--no-captions');
 if (FOR !== undefined && FOR !== 'x') stop('usage', `--for ${FOR}: x is the only preset`);
 if (RES !== undefined && !/^\d+$/.test(RES)) stop('usage', `--res ${RES}: pixels on the short side, e.g. 1440 or 2160`);
-const FILE = path.resolve(ROOT, opt('file') ?? `out/${FILM}/${FILM}${STYLE ? `-${STYLE}` : ''}${RES ? `-${RES}p` : ''}${FOR ? `-${FOR}` : ''}.mp4`);
-const OUT = path.resolve(ROOT, opt('out') ?? `out/${FILM}/verify`);
+const FILE = path.resolve(ROOT, opt('file') ?? `out/${FILM}/${FILM}${STYLE ? `-${STYLE}` : ''}${RES ? `-${RES}p` : ''}${FOR ? `-${FOR}` : ''}${NO_CAPTIONS ? '-nocaptions' : ''}.mp4`);
+const OUT = path.resolve(ROOT, opt('out') ?? `out/${FILM}/verify${NO_CAPTIONS ? '-nocaptions' : ''}`);
 const DIST = path.resolve(ROOT, opt('dist') ?? `dist/${FILM}`);
 if (!existsSync(FILE)) stop('verify-file', `${FILE} not found: run just export ${FILM}, or name a file with --file`);
 if (opt('audio') !== undefined && !existsSync(path.resolve(ROOT, opt('audio')!))) stop('verify-file', `--audio ${opt('audio')} not found`);
@@ -188,7 +193,7 @@ try {
   const fileHash = await sha256(FILE); // taken again at the end: every measurement in between is of this content
   browser = await puppeteer.launch({ executablePath: findChrome(), headless: true, defaultViewport: { width: 1920, height: 1080, deviceScaleFactor: 1 }, args: chromeArgs('platform') });
   const page = await browser.newPage();
-  await loadFilm(page, server.url, FILM, STYLE);
+  await loadFilm(page, server.url, FILM, STYLE, 60_000, NO_CAPTIONS ? 'captions=0' : '');
   const style: string = await page.evaluate(() => window.__style);
   const { frames: filmFrames, fps }: { frames: number; fps: number } = await page.evaluate(() => window.__timeline());
   const frame = await page.evaluate(() => window.__frameSize?.() ?? { width: 1920, height: 1080 });
@@ -225,7 +230,7 @@ try {
         const url: string = await page.evaluate((t, f) => window.__frame(t, f), t, fps);
         writeFileSync(rendered, Buffer.from(url.slice(url.indexOf(',') + 1), 'base64'));
         difference = await blockDifference(path.join(TMP, file), rendered, frame.width, frame.height);
-        if (difference > PICTURE_LIMIT) err('verify-picture', `scene:${m.scene}`, `frame ${m.frame} (${t.toFixed(2)} s) differs from the current build by ${difference} (limit ${PICTURE_LIMIT}): the file is older than this build, or damaged`);
+        if (difference > PICTURE_LIMIT) err('verify-picture', `scene:${m.scene}`, `frame ${m.frame} (${t.toFixed(2)} s) differs from the current build ${NO_CAPTIONS ? 'without' : 'with'} captions by ${difference} (limit ${PICTURE_LIMIT}): the file is older than this build, damaged, or exported ${NO_CAPTIONS ? 'with captions' : 'with --no-captions (verify it with --no-captions)'}`);
       }
       picture.push({ scene: m.scene, frame: m.frame, t: +t.toFixed(4), difference, file });
     }
@@ -253,6 +258,8 @@ try {
       report.reference = source;
       if (path.resolve(ROOT, source) === masterPath(FILM)) {
         const { placements } = await page.evaluate(() => window.__narration());
+        const voice = narrationStale(FILM);
+        if (voice) err('verify-audio-stale', where, `the narration is stale (${voice}): run just narrate ${FILM} and just mix ${FILM}, then export again`);
         const stale = masterStale(FILM, { frames: filmFrames, fps }, placements);
         if (stale) err('verify-audio-stale', where, `the final mix ${source} is stale (${stale}): run just mix ${FILM}, then export again`);
       }
@@ -267,7 +274,7 @@ try {
   if ((await sha256(FILE)) !== fileHash) err('verify-file-changed', where, 'the file was replaced while it was being checked: verify it again');
   const stat = statSync(FILE);
   writeFileSync(path.join(TMP, 'verify.json'), JSON.stringify({
-    film: FILM, style, file: where, sha256: fileHash, bytes: stat.size, frames: fileFrames, fps,
+    film: FILM, style, captions: !NO_CAPTIONS, file: where, sha256: fileHash, bytes: stat.size, frames: fileFrames, fps,
     size: v ? [v.width, v.height] : null, audio: report, limits: { picture: PICTURE_LIMIT, snr: SNR_LIMIT, loudness: [LOUDNESS, LOUDNESS_TOL], truePeak: MAX_TRUE_PEAK },
     picture, diagnostics: diags,
   }, null, 1) + '\n');
