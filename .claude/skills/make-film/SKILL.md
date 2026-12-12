@@ -145,4 +145,9 @@ Then `just verify <id>` (same `--style` / `--res` / `--for` as the export): the 
 the loudness after encoding. An error means the MP4 is not the film that passed the checks: fix or re-export, do not
 hand it over. Look at `out/<id>/verify/sheet.jpg` and `phone.jpg`: those are the delivered frames, a scene each.
 Hand the person the MP4, `sheet.jpg` and a short note: what was verified, what was not, what you chose for them.
+Then commit everything and run `just pack <id>`: one file, `out/<id>/pack/<id>-<commit>.tar`, from which the film can be
+made again on another machine (the repository's history, the captures' source videos, `RESTORE.md`). Give the person its
+path to back up with the MP4; pack again after every later commit that changes the film. `--prove` (a few minutes,
+downloads the browser and packages) makes the film from the package and compares it with the MP4: run it for a film's
+final version, and say whether it was run.
 The person approves the film; do not publish it. No credit line on screen unless the person asks for one.

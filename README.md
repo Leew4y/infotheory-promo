@@ -99,10 +99,12 @@ just cues demo / just music demo / just mix demo [--music file|none]   # 音效 
 just export demo [workers crf] [--res 2160] [--for x] [--maxrate 20] [--noaudio] [--style id]
 just verify demo              # 成片本身：能完整解码、帧数、每场中间帧对照当前构建、编码后响度、音轨对照混音 → out/demo/verify/
 just all demo                 # cues → music → mix → export → verify
+just pack demo [--prove]      # 源码包：备份这一个文件（加上 MP4）就能在别的机器上重新出片 → out/demo/pack/demo-<提交>.tar；
+                              # 有没提交的改动、缺录屏源视频、MP4 不是当前提交的成片都会拒绝；--prove 真的从包里恢复、重新导出并与 MP4 比对
 just check / just check-imports / just test   # 类型检查 / 依赖方向 / 单元测试
 just defects                  # 缺陷台账 docs/defects.json：每条的检查还在不在，列出还没人防的
 just regress demo [--update]  # 像素回归，每个风格、每个平台一份基线
-just test-validate / just test-plan / just test-narration / just test-capture / just test-verify / just test-regress / just test-export infotheory
+just test-validate / just test-plan / just test-narration / just test-capture / just test-verify / just test-pack / just test-regress / just test-export infotheory
 just font-catalog             # 下载并校验字体库（约 80 MB）；新增字体须经确认后用 --lock 登记
 ```
 
