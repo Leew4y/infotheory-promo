@@ -11,15 +11,16 @@
  * Cases:
  *   1. refused, naming the file, with nothing written and nothing left behind: an untracked file; a changed file, also one
  *      git was told not to look at; an ignored *.mp4 in the film's directory; a capture's source that is missing, or
- *      changed; the mix's music file missing; a voice prompt the commit lacks (--no-video too); a shallow clone;
+ *      changed; the mix's music file missing; a voice prompt (--no-video too) or a line's
+ *      audio the commit lacks; a shallow clone;
  *   2. the package: exactly its files (no ._ files of macOS tar), the source and the music byte for byte, a bundle that
  *      clones to the commit, the MP4's sha256; from a commit only a detached HEAD reaches too; dist/ is not touched;
  *   3. refused, the earlier package left as it was: an MP4 that is not the film at this commit; an MP4 exported from
  *      capture frames that are not the source's. --no-video packs without it; a new package takes the old one's proof away;
  *   4. the sound: a music file used without a mix is packed, an MP4 whose sound has no reference here is refused, a
- *      score's own output is not packed, another file in its place is;
- *   5. --from refuses a package with one byte changed, one cut short, and ones whose manifest no longer lists RESTORE.md,
- *      the music or the source; and takes a whole one, through `just pack-check`, from a path with a space;
+ *      score that does not run is refused, a score's own output is not packed, another file in its place is;
+ *   5. --from refuses a package with one byte changed, one cut short, and ones whose manifest is damaged or no longer lists
+ *      RESTORE.md, the music or the source; and takes a whole one, through `just pack-check`, from a path with a space;
  *   6. --prove makes the film again in another directory and finds the delivered MP4 next to the package to be it; it fails
  *      when that MP4 is not there, and for a package that names another picture as the delivered MP4 (so it does compare);
  *      the film without a mix is proved too;
@@ -179,6 +180,11 @@ try {
   git('reset', '-q', '--hard', HEAD);
   rmSync(voice, { recursive: true, force: true });
   writeFileSync(exclude, excluded);
+  // the mix and the MP4 are there, but the commit could not make the mix again
+  git('rm', '-q', `films/${ID}/narration/one.flac`);
+  git('commit', '-q', '-m', 'a narration file lost');
+  refused("a line's audio that is not in the commit", ID, [], 'one.flac');
+  git('reset', '-q', '--hard', HEAD);
   const shallow = path.join(TMP, 'shallow');
   step('shallow clone', ['git', 'clone', '-q', '--depth', '1', `file://${ROOT}`, shallow], TMP);
   const sh = run(['bun', 'scripts/pack.ts', '--film', ID], shallow);
@@ -248,8 +254,12 @@ try {
   check('a new package takes the proof of the one it replaces away', replaced.code === 0 && ls(PP).join() === path.basename(plainTar), `${said(replaced)} [${ls(PP)}]`);
   renameSync(bed, aside);
   refused('an MP4 whose sound has nothing to be compared with', PLAIN, [], 'verify-audio-unchecked');
+  const score = path.join(ROOT, 'films', PLAIN, 'score.py');
+  writeFileSync(score, 'import no_such_module\n');
+  commit('a score that does not run');
+  refused('a score that does not run, never run here, with --no-video', PLAIN, ['--no-video'], 'no_such_module');
   // a score that writes the same file every time, and then another file in its place
-  writeFileSync(path.join(ROOT, 'films', PLAIN, 'score.py'), `import os, subprocess\nROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))\nsubprocess.run(['ffmpeg', '-v', 'error', '-y', '-f', 'lavfi', '-i', 'sine=frequency=220:sample_rate=44100:duration=4', '-af', 'loudnorm=I=-16:TP=-1.5', '-ar', '44100', '-ac', '2', '-fflags', '+bitexact', os.path.join(ROOT, 'out', '${PLAIN}', 'music.wav')], check=True)\n`);
+  writeFileSync(score, `import os, subprocess\nROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))\nsubprocess.run(['ffmpeg', '-v', 'error', '-y', '-f', 'lavfi', '-i', 'sine=frequency=220:sample_rate=44100:duration=4', '-af', 'loudnorm=I=-16:TP=-1.5', '-ar', '44100', '-ac', '2', '-fflags', '+bitexact', os.path.join(ROOT, 'out', '${PLAIN}', 'music.wav')], check=True)\n`);
   step('music', ['just', 'music', PLAIN]);
   commit('a score');
   exportFilm(PLAIN);
@@ -274,7 +284,8 @@ try {
   repack(D, path.join(bad, 'no-music.tar'), drop('music/music.wav'));
   repack(D, path.join(bad, 'no-source.tar'), (d, x) => { drop('sources/demo clip.mp4')(d, x); x.sources = []; });
   repack(D, path.join(bad, 'unlisted-source.tar'), (_, x) => { x.sources = []; });
-  for (const [f, what, name] of [['flipped', 'one byte changed', ''], ['cut', 'its end cut off', ''], ['no-restore', 'no RESTORE.md', 'RESTORE.md'], ['no-music', 'no music', 'music/music.wav'], ['no-source', 'no source video', 'demo clip.mp4'], ['unlisted-source', 'a source its manifest does not list', 'demo clip.mp4']]) {
+  repack(D, path.join(bad, 'no-video-key.tar'), (_, x) => { x.videp = x.video; delete x.video; });
+  for (const [f, what, name] of [['no-video-key', 'a damaged name in its manifest', 'manifest.json'], ['flipped', 'one byte changed', ''], ['cut', 'its end cut off', ''], ['no-restore', 'no RESTORE.md', 'RESTORE.md'], ['no-music', 'no music', 'music/music.wav'], ['no-source', 'no source video', 'demo clip.mp4'], ['unlisted-source', 'a source its manifest does not list', 'demo clip.mp4']]) {
     const r = from(path.join(bad, `${f}.tar`));
     check(`--from refuses a package with ${what}`, r.code === 1 && r.err.includes('not a usable package') && r.err.includes(name) && !left().length, said(r));
   }
@@ -320,13 +331,14 @@ try {
     const p = Bun.spawn(['bun', 'scripts/pack.ts', '--film', ID], { cwd: ROOT, env: ENV, stdout: 'pipe', stderr: 'pipe' });
     // what runs with a path of this test in its command (the browsers' profiles are in SCRATCH)
     const busy = () => step('ps', ['ps', '-axo', 'pid=,command=']).split('\n').filter((l) => l.includes(TMP));
+    const browsers = () => busy().filter((l) => l.includes('puppeteer_dev_chrome_profile')).map((l) => +l.trim().split(' ')[0]);
     const t0 = performance.now();
-    while (p.exitCode === null && performance.now() - t0 < 120_000 && !busy().some((l) => l.includes('puppeteer_dev_chrome_profile'))) await Bun.sleep(50);
-    const running = busy().length;
+    while (p.exitCode === null && performance.now() - t0 < 120_000 && !browsers().length) await Bun.sleep(50);
+    const seen = browsers();
     p.kill('SIGTERM');
     const ended = await p.exited;
     await Bun.sleep(500);
-    check('SIGTERM to pack ends what it started and removes its directories', running > 0 && ended === 130 && !busy().length && !left().length && !ls(PACKS).some((f) => f.startsWith('.work-')), `running ${running}, exit ${ended}, left ${JSON.stringify(busy())} [${left()}] [${ls(PACKS)}]`);
+    check('SIGTERM to pack ends the browsers it started and removes its directories', seen.length > 0 && ended === 130 && !busy().length && !left().length && !ls(PACKS).some((f) => f.startsWith('.work-')), `browsers ${seen}, exit ${ended}, left ${JSON.stringify(busy())} [${left()}] [${ls(PACKS)}]`);
   }
 } catch (e) {
   failures.push(e instanceof Error ? e.message : String(e));

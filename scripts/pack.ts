@@ -23,16 +23,18 @@
  *   - ignored files in films/<film>/ (.gitignore drops every *.mp4, *.mov, ...), except captures/sources/ and caches;
  *   - a capture's source, or the music file of the sound, that is missing or is not the recorded one;
  *   - a shallow clone;
- *   - a commit that does not open as the film: the bundle is cloned into a temporary directory, the captures' frames are
- *     made from the packaged sources, and the film is built, loaded and its narration checked there (and score.py run, if
- *     the music is its output). Nothing of this checkout's dist/, .cache/captures/ or working tree is used or changed;
+ *   - a commit that does not give the film: the bundle is cloned into a temporary directory, and everything RESTORE.md does
+ *     before the export is done there: the captures' frames from the packaged sources, score.py, the final mix from the
+ *     committed narration. Nothing of this checkout's dist/, .cache/captures/ or working tree is used or changed (downloads
+ *     the clone lacks may be added to the package caches: .cache/uv here, and bun's);
  *   - an out/<film>/<film>.mp4 (or --video) that verify, run in that clone, does not accept as the film: its picture
- *     against the clone's build, its sound against this machine's final mix (or music), without which it is refused too.
+ *     against the clone's build, its sound against the clone's; sound in the MP4 of a film that has none is refused too.
  *     --no-video packs without looking at it (and records no MP4). Only the default export is looked at: other styles,
  *     sizes and --no-captions copies come from the same source, but the package does not name or compare them.
  * The finished package is unpacked again and checked before it is moved into place: exactly the files it should have with
  * their sha256, a clone of the bundle that is at the recorded commit, and that clone's capture manifests against sources/.
- * An earlier package of the same commit is replaced only then, and the record of its proof goes with it.
+ * An earlier package of the same commit is replaced only then, and the record of its proof goes with it. Not done without
+ * --prove: the export itself.
  *
  * --prove does what RESTORE.md says in a temporary directory outside this repository: clone, just setup (downloads the
  * browser and the packages), captures, music, mix, export, verify, and verify of the delivered MP4 against the restored
@@ -133,7 +135,7 @@ const list = (xs: string[], max = 12) => xs.slice(0, max).map((x) => `  ${x}`).j
 /** Files a bundle would leave out: changes (hidden ones too) and untracked files anywhere, ignored ones in the film's directory. */
 async function requireCommitted(): Promise<void> {
   const st = async (...a: string[]) => {
-    const r = await run(['git', 'status', '--porcelain', '-z', '--no-renames', '--untracked-files=all', ...a]);
+    const r = await run(['git', '--no-optional-locks', 'status', '--porcelain', '-z', '--no-renames', '--untracked-files=all', ...a]);
     if (r.code !== 0) throw new Error(`git status failed: ${r.err.trim()}`);
     return r.out.split('\0').filter(Boolean);
   };
@@ -214,42 +216,40 @@ type Diag = { level: string; code: string; message: string };
 const faults = (ds: Diag[]) => ds.filter((d) => d.level === 'error' || d.code === 'verify-audio-unchecked').map((d) => `${d.code}: ${d.message}`);
 
 /**
- * Open the film from the bundle and the packaged sources in `tree`, and have verify compare the delivered MP4 there.
- * Returns the sound (a music file score.py does not make becomes a file of the package) and the MP4.
+ * Make what the export needs in `tree`, from the bundle and the packaged sources alone (the steps of RESTORE.md up to the
+ * export), and have verify compare the delivered MP4 there. The music file goes into the package (`put`) unless score.py
+ * makes exactly that file. Returns the sound and the MP4.
  */
-async function openFilm(dir: string, tree: string, commit: string, branch: string | null, found: Found, sources: boolean): Promise<{ sound: Sound; video: Manifest['video'] }> {
-  console.log(`opening ${FILM} from commit ${commit.slice(0, 7)} in a clone ...`);
-  await clone(path.join(dir, 'repo.bundle'), tree, commit, branch);
+async function openFilm(dir: string, tree: string, at: Pick<Manifest, 'film' | 'commit' | 'branch' | 'sources'>, found: Found, put: (from: string, to: string, hash: string) => Promise<void>): Promise<{ sound: Sound; video: Manifest['video'] }> {
+  console.log(`opening ${FILM} from commit ${at.commit.slice(0, 7)} in a clone ...`);
+  await clone(path.join(dir, 'repo.bundle'), tree, at.commit, at.branch);
   shareCaches(tree);
   const need = async (...cmd: string[]) => {
     const r = await run(cmd, tree);
-    if (r.code !== 0) refuse(`the film does not open from commit ${commit.slice(0, 7)} alone: ${cmd.slice(0, 3).join(' ')} failed in a clone of it:\n${tail(r, 8)}`);
+    if (r.code !== 0) refuse(`commit ${at.commit.slice(0, 7)} alone does not give the film: ${cmd.slice(0, 3).join(' ')} failed in a clone of it:\n${tail(r, 8)}`);
   };
   await need('bun', 'install', '--frozen-lockfile');
-  if (sources) await need('just', 'captures', FILM, path.join(dir, 'sources'));
+  const out = path.join(tree, 'out', FILM);
   let snd = found.sound;
-  const out = path.join(tree, 'out', FILM), own = path.join(out, 'music.wav');
-  if (snd.kind === 'score' && found.music) {
-    await need('just', 'music', FILM); // builds and loads the film too
-    if ((await sha256(own)) !== found.music.sha256) {
+  if (snd.kind === 'score') {
+    await need('just', 'music', FILM);
+    if (found.music && (await sha256(path.join(out, 'music.wav'))) !== found.music.sha256) {
       console.log(`${rel(found.music.file)} is not what films/${FILM}/score.py makes at this commit: the file goes into the package`);
       snd = { kind: 'file', path: 'music/music.wav', original: 'music.wav', ...(snd.mixed === false ? { mixed: false } : {}) };
     }
-  } else await need('just', 'cues', FILM);
+  }
+  if (snd.kind === 'file') await put(found.music!.file, snd.path, found.music!.sha256);
+  await need('just', 'cues', FILM); // builds and loads the film, also one whose sound needs no mix
+  for (const s of restoreSteps({ ...at, sound: snd }, dir, null)) {
+    if ('copy' in s) copyAll(s.copy, tree);
+    else if (['captures', 'mix'].includes(s.cmd[1])) await need(...s.cmd);
+  }
 
   const video = VIDEO_ARG ?? defaultVideo(FILM);
   if (NO_VIDEO) return { sound: snd, video: null };
   if (!existsSync(video)) { console.log(`no ${rel(video)}: packing without a delivered MP4 to compare with (--video <mp4> names one elsewhere)`); return { sound: snd, video: null }; }
   console.log(`checking ${rel(video)} against it ...`);
-  // the sound the MP4 should have, where verify looks for it: the final mix with the music it names, or the music itself
-  mkdirSync(out, { recursive: true });
-  for (const f of ['master.wav', 'master.json']) if (existsSync(path.join(outDir(FILM), f))) copyFileSync(path.join(outDir(FILM), f), path.join(out, f));
-  if (found.music && !path.relative(ROOT, found.music.file).startsWith('..') && !path.isAbsolute(path.relative(ROOT, found.music.file))) {
-    const to = path.join(tree, path.relative(ROOT, found.music.file));
-    mkdirSync(path.dirname(to), { recursive: true });
-    copyFileSync(found.music.file, to);
-  }
-  const v = await run(['bun', 'scripts/verify.ts', '--film', FILM, '--file', video, '--json', ...(snd.kind === 'silent' ? ['--noaudio'] : [])], tree);
+  const v = await run(['bun', 'scripts/verify.ts', '--film', FILM, '--file', video, '--json', ...quiet(snd)], tree);
   let said: string[] | null = null;
   try { said = faults(JSON.parse(v.out)); } catch { /* it did not get that far */ }
   if (v.code !== 0 || !said || said.length) refuse(`${rel(video)} is not the film at this commit, or could not be checked:\n${said?.length ? list(said) : tail(v, 5)}\nExport again (just export ${FILM}), or pack without it: just pack ${FILM} --no-video`);
@@ -266,9 +266,12 @@ async function toolVersions(): Promise<Record<string, string>> {
 
 /** One step after cloning, run in the clone: a command, or files copied to where the tools look for them. */
 type Step = { what: string; cmd: string[] } | { what: string; copy: { from: string; to: string }[] };
-const quiet = (m: Manifest) => (m.sound.kind === 'silent' ? ['--noaudio'] : []);
+const copyAll = (files: { from: string; to: string }[], repo: string) => {
+  for (const c of files) { mkdirSync(path.dirname(path.join(repo, c.to)), { recursive: true }); copyFileSync(c.from, path.join(repo, c.to)); }
+};
+const quiet = (s: Sound) => (s.kind === 'silent' ? ['--noaudio'] : []);
 /** `pack` is the unpacked package, as seen from the clone. */
-function restoreSteps(m: Manifest, pack: string, video: string | null): Step[] {
+function restoreSteps(m: Pick<Manifest, 'film' | 'sources' | 'sound'>, pack: string, video: string | null): Step[] {
   const f = m.film, out = `out/${f}`, mix = m.sound.mixed !== false;
   const steps: Step[] = [{ what: '安装依赖和固定版本的浏览器', cmd: ['just', 'setup'] }];
   if (m.sources.length) steps.push(
@@ -282,10 +285,10 @@ function restoreSteps(m: Manifest, pack: string, video: string | null): Step[] {
     if (mix) steps.push({ what: '最终混音', cmd: ['just', 'mix', f, '--music', to] });
   }
   if (m.sound.kind === 'none') steps.push({ what: '最终混音（没有配乐）', cmd: ['just', 'mix', f, '--music', 'none'] });
-  steps.push({ what: '导出成片', cmd: ['just', 'export', f, '4', '18', ...quiet(m)] }, { what: '检查新导出的成片', cmd: ['just', 'verify', f, ...quiet(m)] });
+  steps.push({ what: '导出成片', cmd: ['just', 'export', f, '4', '18', ...quiet(m.sound)] }, { what: '检查新导出的成片', cmd: ['just', 'verify', f, ...quiet(m.sound)] });
   if (video) steps.push(
     { what: '放入原来交付的 MP4', copy: [{ from: video, to: `${out}/delivered.mp4` }] },
-    { what: '用恢复出来的片子核对原来的 MP4', cmd: ['just', 'verify', f, '--file', `${out}/delivered.mp4`, ...quiet(m)] });
+    { what: '用恢复出来的片子核对原来的 MP4', cmd: ['just', 'verify', f, '--file', `${out}/delivered.mp4`, ...quiet(m.sound)] });
   return steps;
 }
 
@@ -315,7 +318,7 @@ ${body}
 \`\`\`
 
 成片在 \`out/${m.film}/${m.film}.mp4\`。它和原来的 MP4 不会逐字节相同；\`just verify\` 比较的是每个场景的中间帧和声音。
-${m.video ? '' : '\n打包时没有登记交付的 MP4。手上有的话，放到 `out/' + m.film + '/delivered.mp4`，再运行 `just verify ' + [m.film, '--file', `out/${m.film}/delivered.mp4`, ...quiet(m)].join(' ') + '`。\n'}
+${m.video ? '' : '\n打包时没有登记交付的 MP4。手上有的话，放到 `out/' + m.film + '/delivered.mp4`，再运行 `just verify ' + [m.film, '--file', `out/${m.film}/delivered.mp4`, ...quiet(m.sound)].join(' ') + '`。\n'}
 接着改片子：仓库的规则在 \`AGENTS.md\`，做片流程在 \`.claude/skills/make-film/SKILL.md\`。
 `;
 }
@@ -347,7 +350,11 @@ async function checkPackage(tar: string, work: string): Promise<{ m: Manifest; d
   let m: Manifest;
   try { m = JSON.parse(readFileSync(path.join(dir, 'manifest.json'), 'utf8')); } catch { return bad('its manifest.json is not JSON'); }
   if (m.format !== FORMAT) bad(`package format ${m.format}, this tool reads ${FORMAT}`);
-  if (!FILM_ID.test(m.film) || !/^[0-9a-f]{40,64}$/.test(m.commit) || !Array.isArray(m.files) || !Array.isArray(m.sources) || !m.sound) bad('its manifest.json is not complete');
+  // nothing holds a hash of the manifest itself, so a damaged name in it must not read as an absent field
+  const keys = (o: object) => Object.keys(o).sort().join(), v = m.video;
+  if (keys(m) !== 'branch,commit,created,files,film,format,sound,sources,tools,video' || !FILM_ID.test(m.film) || !/^[0-9a-f]{40,64}$/.test(m.commit) || !Array.isArray(m.files) || !Array.isArray(m.sources)
+    || !(m.branch === null || typeof m.branch === 'string') || !(v === null || (keys(v) === 'bytes,file,sha256' && v.file === path.basename(v.file) && /^[0-9a-f]{64}$/.test(v.sha256)))
+    || !['kind', 'kind,mixed', 'kind,original,path', 'kind,mixed,original,path'].includes(keys(m.sound)) || !['score', 'file', 'none', 'silent'].includes(m.sound.kind) || (m.sound.kind === 'file') !== ('path' in m.sound) || ('mixed' in m.sound && m.sound.mixed !== false)) bad('its manifest.json is damaged or not complete');
   if (FILM && m.film !== FILM) bad(`it is the film "${m.film}", not "${FILM}"`);
   const have = await entries(dir, walk(dir).filter((f) => f !== 'manifest.json')), want = new Map(m.files.map((f) => [f.path, f]));
   const wrong = [...have.filter((h) => want.get(h.path)?.sha256 !== h.sha256).map((h) => `${h.path}: ${want.has(h.path) ? 'changed' : 'not in the manifest'}`),
@@ -392,14 +399,14 @@ async function makePackage(stage: string, work: string): Promise<{ made: string;
     if ((await sha256(path.join(dir, to))) !== hash) refuse(`${rel(from)} changed while packing: run just pack again`);
   };
   for (const s of sources) await put(s.file, `sources/${path.basename(s.file)}`, s.sha256);
-  const { sound: snd, video } = await openFilm(dir, path.join(work, 'tree'), commit, branch, found, sources.length > 0);
-  if (snd.kind === 'file') await put(found.music!.file, snd.path, found.music!.sha256);
+  const names = sources.map((s) => path.basename(s.file));
+  const { sound: snd, video } = await openFilm(dir, path.join(work, 'tree'), { film: FILM, commit, branch, sources: names }, found, put);
   rmSync(path.join(work, 'tree'), { recursive: true, force: true });
   // the checks above took a while: the package must be of the state they saw
   await requireCommitted();
   if ((await must(['git', 'rev-parse', 'HEAD'])) !== commit) refuse('a commit was made while packing: run just pack again');
 
-  const m: Manifest = { format: FORMAT, film: FILM, commit, branch, created: new Date().toISOString(), sound: snd, sources: sources.map((s) => path.basename(s.file)), video, tools: await toolVersions(), files: [] };
+  const m: Manifest = { format: FORMAT, film: FILM, commit, branch, created: new Date().toISOString(), sound: snd, sources: names, video, tools: await toolVersions(), files: [] };
   writeFileSync(path.join(dir, 'RESTORE.md'), restoreDoc(m, name));
   m.files = await entries(dir, walk(dir));
   writeFileSync(path.join(dir, 'manifest.json'), JSON.stringify(m, null, 1) + '\n');
@@ -435,10 +442,7 @@ async function prove(p: { m: Manifest; dir: string; repo: string }, tar: string,
   const linked = REUSE ? shareCaches(repo) : [], env: Record<string, string> = REUSE ? {} : { BUN_INSTALL_CACHE_DIR: path.join(work, 'bun-cache') };
   const results: ReturnType<typeof measured>[] = [];
   for (const s of restoreSteps(m, dir, video)) {
-    if ('copy' in s) {
-      for (const c of s.copy) { mkdirSync(path.dirname(path.join(repo, c.to)), { recursive: true }); copyFileSync(c.from, path.join(repo, c.to)); }
-      continue;
-    }
+    if ('copy' in s) { copyAll(s.copy, repo); continue; }
     const t0 = performance.now(), what = s.cmd.join(' ');
     const r = await run(s.cmd, repo, env);
     took[what] = Math.round((performance.now() - t0) / 100) / 10;
@@ -456,7 +460,7 @@ async function prove(p: { m: Manifest; dir: string; repo: string }, tar: string,
   console.log(`proved: ${original ? 'the delivered MP4 is the film this package makes' : 'the package makes the film (not compared with a delivered MP4)'}; ${shown.scenes} scenes, largest block difference ${shown.largestBlockDifference} (limit ${shown.limits.picture})${shown.worstAudioWindowDb === null ? '' : `, worst audio window ${shown.worstAudioWindowDb} dB (limit ${shown.limits.snr})`}`);
   return {
     film: m.film, commit: m.commit, proved: new Date().toISOString(), comparedWithDelivered: original !== null,
-    compared: "each scene's middle frame, and the sound in 2 s windows (mono, 8 kHz), against the restored build and its sound",
+    compared: `each scene's middle frame${shown.audioReference ? ', and the sound in 2 s windows (mono, 8 kHz),' : ' (the film has no sound)'} against the restored build${shown.audioReference ? ' and its sound' : ''}`,
     delivered: original, restored, notDownloadedAgain: ['git, just, bun, uv, ffmpeg', "uv's Python interpreter, if it was installed", ...linked, ...(REUSE ? ["bun's package cache"] : [])],
     tools: await toolVersions(), seconds: took,
   };
@@ -465,13 +469,17 @@ async function prove(p: { m: Manifest; dir: string; repo: string }, tar: string,
 /** Directories of this run, removed at the end; the scratch one is kept when a step of the proof failed, to look at. */
 let stage: string | null = null, scratch: string | null = null, keep = false;
 const clean = () => { for (const d of [stage, keep ? null : scratch]) if (d) rmSync(d, { recursive: true, force: true }); };
-/** Interrupted: end what is running (it cleans up after itself: the export closes its browsers), then remove the directories. */
+/**
+ * Interrupted: end what is running, then remove the directories. The export closes its browsers itself, but one that is
+ * just starting only once it answers (at most 30 s); a second interrupt does not wait.
+ */
+let hurry = false;
 async function stop(): Promise<void> {
-  if (stopping) return;
+  if (stopping) { hurry = true; return; }
   stopping = true;
   for (const pid of children) {
     const group = (sig: NodeJS.Signals | 0) => { try { process.kill(-pid, sig); return true; } catch { return false; } };
-    if (POSIX) { group('SIGTERM'); for (const t0 = performance.now(); group(0) && performance.now() - t0 < 10_000;) await Bun.sleep(100); group('SIGKILL'); } else await killTree(pid);
+    if (POSIX) { group('SIGTERM'); for (const t0 = performance.now(); !hurry && group(0) && performance.now() - t0 < 35_000;) await Bun.sleep(100); group('SIGKILL'); } else await killTree(pid);
   }
   clean();
   process.exit(130);
@@ -496,8 +504,8 @@ try {
   const record = PROVE ? await prove(p, tar, scratch, log) : null;
   if ((await sha256(made)) !== hash) refuse(`${path.basename(tar)} changed while it was being checked`);
   if (!FROM) {
-    for (const f of [`${base}.prove.json`, `${base}.prove.log`]) rmSync(f, { force: true }); // of the package this one replaces
     renameSync(made, tar);
+    for (const f of [`${base}.prove.json`, `${base}.prove.log`]) rmSync(f, { force: true }); // of the package it replaced
   }
   if (record) {
     copyFileSync(log, `${base}.prove.log`);
