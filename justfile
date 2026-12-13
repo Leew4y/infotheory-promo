@@ -209,6 +209,31 @@ test-narration:
 export film=film workers="4" crf="18" *args: (build film)
     bun scripts/export.ts --film {{film}} --workers {{workers}} --crf {{crf}} {{args}}
 
+# The film's source package for backup (the repository's history, captures' source videos, how to restore) -> out/<film>/pack/<film>-<commit>.tar; --prove makes the film again from it, --video <mp4> or --no-video. Paths may contain spaces.
+[unix]
+[positional-arguments]
+pack film=film *args:
+    bun scripts/pack.ts --film "$@"
+
+# The same on Windows; a path after --video must not contain spaces here (run the script directly for those).
+[windows]
+pack film=film *args:
+    bun scripts/pack.ts --film {{film}} {{args}}
+
+# Check an existing source package (any film, from anywhere; the path may contain spaces); --prove makes the film again from it and compares the MP4 next to it.
+[unix]
+[positional-arguments]
+pack-check tar *args:
+    bun scripts/pack.ts --from "$@"
+
+[windows]
+pack-check tar *args:
+    bun scripts/pack.ts --from {{quote(tar)}} {{args}}
+
+# Cases for pack, in a temporary clone: what it refuses, what it holds, and a narrated film with a capture made again from it.
+test-pack:
+    bun scripts/test-pack.ts
+
 # Everything for a film with a score: cues -> music -> final mix (with the narration, if any) -> video -> its checks.
 all film=film: (music film) (mix film) (export film) (verify film)
 
